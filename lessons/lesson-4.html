@@ -1,0 +1,859 @@
+<!-- Lesson 4 content -->
+<h1>Agents and Sequencers &mdash; Organizing Protocol-Level Components</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 60&ndash;90 minutes</span>
+  <span><strong>Prerequisites:</strong> Lessons 0&ndash;3, understanding of drivers and monitors</span>
+</div>
+
+<!-- 4.1 The Agent: A Reusable Protocol Container -->
+<h2>4.1 The Agent: A Reusable Protocol Container</h2>
+
+<p>An <strong>agent</strong> is a UVM component that bundles everything needed to interact with one
+protocol interface:</p>
+
+<ul>
+  <li><strong>Driver</strong> &mdash; translates transactions to signal activity</li>
+  <li><strong>Monitor</strong> &mdash; observes signals and reconstructs transactions</li>
+  <li><strong>Sequencer</strong> &mdash; arbitrates which sequences can send items to the driver</li>
+</ul>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 600 280" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrowL4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+      </marker>
+    </defs>
+    <!-- Agent outer box -->
+    <rect x="10" y="10" width="580" height="260" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="2"/>
+    <text x="30" y="34" fill="#0969da" font-size="14" font-weight="bold">pkt_agent</text>
+    <!-- Sequencer -->
+    <rect x="40" y="55" width="150" height="60" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="115" y="82" fill="#1f2328" font-size="13" font-weight="bold" text-anchor="middle">Sequencer</text>
+    <text x="115" y="100" fill="#656d76" font-size="10" text-anchor="middle">arbitrates items</text>
+    <!-- Driver -->
+    <rect x="280" y="55" width="150" height="60" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="355" y="82" fill="#1f2328" font-size="13" font-weight="bold" text-anchor="middle">Driver</text>
+    <text x="355" y="100" fill="#656d76" font-size="10" text-anchor="middle">wiggles pins</text>
+    <!-- Sequencer -> Driver arrow -->
+    <line x1="190" y1="82" x2="276" y2="82" stroke="#0969da" stroke-width="2" marker-end="url(#arrowL4a)"/>
+    <text x="233" y="74" fill="#656d76" font-size="10" text-anchor="middle">TLM</text>
+    <!-- Driver -> DUT -->
+    <line x1="430" y1="82" x2="560" y2="82" stroke="#0969da" stroke-width="2" marker-end="url(#arrowL4a)"/>
+    <text x="500" y="74" fill="#656d76" font-size="10" text-anchor="middle">to DUT</text>
+    <!-- Monitor -->
+    <rect x="40" y="140" width="390" height="60" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="235" y="168" fill="#1f2328" font-size="13" font-weight="bold" text-anchor="middle">Monitor</text>
+    <text x="235" y="186" fill="#656d76" font-size="10" text-anchor="middle">observes signals, reconstructs transactions</text>
+    <!-- DUT -> Monitor -->
+    <line x1="560" y1="170" x2="434" y2="170" stroke="#0969da" stroke-width="2" marker-end="url(#arrowL4a)"/>
+    <text x="500" y="162" fill="#656d76" font-size="10" text-anchor="middle">from DUT</text>
+    <!-- Analysis port arrow -->
+    <line x1="120" y1="200" x2="120" y2="242" stroke="#1a7f37" stroke-width="2" marker-end="url(#arrowL4a)"/>
+    <text x="210" y="236" fill="#1a7f37" font-size="11">analysis port (to scoreboard, coverage)</text>
+  </svg>
+  <div class="diagram-caption">Agent structure: sequencer feeds the driver via TLM; monitor observes the DUT and broadcasts via analysis port.</div>
+</div>
+
+<h3>Why Not Just Create Driver, Monitor, Sequencer Separately?</h3>
+
+<p>You could &mdash; nothing stops you from creating a driver and monitor directly in your
+environment. But you would lose:</p>
+
+<ol>
+  <li><strong>Reuse.</strong> An agent is a self-contained unit. You can drop it into any environment
+     that needs to talk to the same protocol. Different SoC blocks that share the packet
+     interface can all use the same <code>pkt_agent</code>.</li>
+  <li><strong>Active/Passive mode.</strong> One agent class supports both driving and monitoring (or
+     monitoring only) through a configuration knob.</li>
+  <li><strong>Encapsulation.</strong> Internal wiring (sequencer-to-driver connection) is hidden from
+     the environment. The environment only sees the agent's external ports.</li>
+</ol>
+
+<!-- 4.2 Active vs. Passive Agents -->
+<h2>4.2 Active vs. Passive Agents</h2>
+
+<p>An agent operates in one of two modes:</p>
+
+<table>
+  <thead>
+    <tr><th>Mode</th><th>Contains</th><th>Use Case</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>Active</strong></td><td>Sequencer + Driver + Monitor</td><td>Input port &mdash; you need to drive stimulus AND observe</td></tr>
+    <tr><td><strong>Passive</strong></td><td>Monitor only</td><td>Output port &mdash; you only need to observe what the DUT produces</td></tr>
+  </tbody>
+</table>
+
+<div class="diagram-container">
+  <img src="images/active-passive-agent.svg" alt="Active vs Passive Agent">
+  <div class="diagram-caption">Active agent (left) contains sequencer, driver, and monitor. Passive agent (right) contains only a monitor.</div>
+</div>
+
+<p>The active/passive decision is made at build time, usually via a configuration
+parameter:</p>
+
+<pre><code>typedef enum {UVM_ACTIVE, UVM_PASSIVE} uvm_active_passive_enum;</code></pre>
+
+<p><code>uvm_agent</code> has a built-in field <code>is_active</code> that defaults to <code>UVM_ACTIVE</code>.</p>
+
+<!-- 4.3 The Sequencer's Role -->
+<h2>4.3 The Sequencer's Role</h2>
+
+<p>The sequencer sits between sequences and the driver, managing item flow:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 580 160" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrowL4b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+      </marker>
+    </defs>
+    <!-- Sequence A -->
+    <rect x="20" y="20" width="130" height="40" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="85" y="44" fill="#1f2328" font-size="12" text-anchor="middle">Sequence A</text>
+    <!-- Sequence B -->
+    <rect x="20" y="90" width="130" height="40" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="85" y="114" fill="#1f2328" font-size="12" text-anchor="middle">Sequence B</text>
+    <!-- Sequencer -->
+    <rect x="220" y="35" width="160" height="80" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="2"/>
+    <text x="300" y="65" fill="#0969da" font-size="13" font-weight="bold" text-anchor="middle">Sequencer</text>
+    <text x="300" y="85" fill="#656d76" font-size="11" text-anchor="middle">Arbitrates access</text>
+    <!-- Driver -->
+    <rect x="440" y="45" width="120" height="60" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="500" y="80" fill="#1f2328" font-size="13" font-weight="bold" text-anchor="middle">Driver</text>
+    <!-- Arrows -->
+    <line x1="150" y1="40" x2="216" y2="60" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL4b)"/>
+    <line x1="150" y1="110" x2="216" y2="90" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL4b)"/>
+    <line x1="380" y1="75" x2="436" y2="75" stroke="#0969da" stroke-width="2" marker-end="url(#arrowL4b)"/>
+  </svg>
+  <div class="diagram-caption">The sequencer arbitrates between multiple sequences competing for driver access.</div>
+</div>
+
+<h3>What Does "Arbitrate" Mean?</h3>
+
+<p>When multiple sequences are running on the same sequencer (e.g., a high-priority
+traffic sequence and a background noise sequence), the sequencer decides which one
+gets to send its next item to the driver.</p>
+
+<p>Built-in arbitration modes include:</p>
+<ul>
+  <li><code>UVM_SEQ_ARB_FIFO</code> &mdash; first come, first served (default)</li>
+  <li><code>UVM_SEQ_ARB_WEIGHTED</code> &mdash; higher-priority sequences get more access</li>
+  <li><code>UVM_SEQ_ARB_RANDOM</code> &mdash; random selection</li>
+  <li><code>UVM_SEQ_ARB_STRICT_FIFO</code> &mdash; priority-based, FIFO within same priority</li>
+  <li><code>UVM_SEQ_ARB_STRICT_RANDOM</code> &mdash; priority-based, random within same priority</li>
+  <li><code>UVM_SEQ_ARB_USER</code> &mdash; implement your own arbitration logic</li>
+</ul>
+
+<h3>Do You Need a Custom Sequencer?</h3>
+
+<p>For most protocols, the default <code>uvm_sequencer</code> is sufficient. You only need a custom
+sequencer if you need to:</p>
+<ul>
+  <li>Add protocol-specific arbitration logic</li>
+  <li>Maintain state between transactions</li>
+  <li>Implement response routing for split transactions</li>
+</ul>
+
+<p>For our packet router, a simple typedef is enough:</p>
+
+<pre><code>typedef uvm_sequencer #(pkt_seq_item) pkt_sequencer;</code></pre>
+
+<p>Or as a full class (for when you need to add functionality later):</p>
+
+<pre><code>class pkt_sequencer extends uvm_sequencer #(pkt_seq_item);
+  `uvm_component_utils(pkt_sequencer)
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+endclass</code></pre>
+
+<!-- 4.4 Agent Configuration Objects -->
+<h2>4.4 Agent Configuration Objects</h2>
+
+<p>Well-designed agents use a <strong>configuration object</strong> to control their behavior without
+modifying the agent code.</p>
+
+<pre><code>class pkt_agent_cfg extends uvm_object;
+  `uvm_object_utils(pkt_agent_cfg)
+
+  // Active or passive mode
+  uvm_active_passive_enum is_active = UVM_ACTIVE;
+
+  // Virtual interface handle
+  virtual pkt_if vif;
+
+  // Protocol-specific configuration
+  bit     has_coverage  = 1;        // Enable coverage collection?
+  int     max_pkt_size  = 256;      // Maximum payload size
+  bit     enable_checks = 1;        // Enable protocol checks in monitor?
+
+  function new(string name = "pkt_agent_cfg");
+    super.new(name);
+  endfunction
+endclass</code></pre>
+
+<p>The configuration object is passed through <code>config_db</code> from the environment (or test)
+to the agent:</p>
+
+<pre><code>// In the environment:
+pkt_agent_cfg  in_agent_cfg;
+
+function void build_phase(uvm_phase phase);
+  super.build_phase(phase);
+
+  in_agent_cfg = pkt_agent_cfg::type_id::create("in_agent_cfg");
+  in_agent_cfg.is_active = UVM_ACTIVE;
+  in_agent_cfg.vif = /* ... from config_db ... */;
+
+  uvm_config_db#(pkt_agent_cfg)::set(this, "in_agent", "cfg", in_agent_cfg);
+
+  in_agent = pkt_agent::type_id::create("in_agent", this);
+endfunction</code></pre>
+
+<!-- 4.5 Code Walkthrough: pkt_agent.sv -->
+<h2>4.5 Code Walkthrough: pkt_agent.sv</h2>
+
+<pre><code>class pkt_agent extends uvm_agent;
+
+  `uvm_component_utils(pkt_agent)
+
+  //--------------------------------------------------------------------------
+  // Sub-components
+  //--------------------------------------------------------------------------
+  pkt_sequencer  sequencer;   // Only created in ACTIVE mode
+  pkt_driver     driver;      // Only created in ACTIVE mode
+  pkt_monitor    monitor;     // Always created
+
+  //--------------------------------------------------------------------------
+  // Configuration
+  //--------------------------------------------------------------------------
+  pkt_agent_cfg  cfg;
+
+  //--------------------------------------------------------------------------
+  // Analysis port: expose the monitor's port at the agent level
+  //--------------------------------------------------------------------------
+  uvm_analysis_port #(pkt_seq_item) ap;
+
+  //--------------------------------------------------------------------------
+  // Constructor
+  //--------------------------------------------------------------------------
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // build_phase: Create sub-components based on configuration
+  //--------------------------------------------------------------------------
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+
+    // Get configuration object
+    if (!uvm_config_db#(pkt_agent_cfg)::get(this, "", "cfg", cfg)) begin
+      `uvm_fatal("PKT_AGENT", "Failed to get agent configuration from config_db")
+    end
+
+    // Set is_active from configuration
+    is_active = cfg.is_active;
+
+    // Always create the monitor
+    monitor = pkt_monitor::type_id::create("monitor", this);
+
+    // Only create sequencer and driver in ACTIVE mode
+    if (is_active == UVM_ACTIVE) begin
+      sequencer = pkt_sequencer::type_id::create("sequencer", this);
+      driver    = pkt_driver::type_id::create("driver", this);
+    end
+
+    // Pass virtual interface down to children via config_db
+    uvm_config_db#(virtual pkt_if)::set(this, "driver",  "vif", cfg.vif);
+    uvm_config_db#(virtual pkt_if)::set(this, "monitor", "vif", cfg.vif);
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // connect_phase: Wire the internal TLM connections
+  //--------------------------------------------------------------------------
+  function void connect_phase(uvm_phase phase);
+    super.connect_phase(phase);
+
+    // Expose the monitor's analysis port at the agent level
+    ap = monitor.ap;
+
+    // In ACTIVE mode, connect sequencer to driver
+    if (is_active == UVM_ACTIVE) begin
+      driver.seq_item_port.connect(sequencer.seq_item_export);
+    end
+  endfunction
+
+endclass</code></pre>
+
+<h3>Key Design Decisions</h3>
+
+<p><strong>1. Conditional creation based on <code>is_active</code>:</strong></p>
+
+<pre><code>if (is_active == UVM_ACTIVE) begin
+  sequencer = pkt_sequencer::type_id::create("sequencer", this);
+  driver    = pkt_driver::type_id::create("driver", this);
+end</code></pre>
+
+<p>A passive agent has no driver or sequencer &mdash; it only monitors. Creating unnecessary
+components wastes memory and can cause confusing log messages.</p>
+
+<p><strong>2. Agent-level analysis port:</strong></p>
+
+<pre><code>// In connect_phase:
+ap = monitor.ap;</code></pre>
+
+<p>This is a common pattern: instead of making the environment reach <em>inside</em> the agent
+to find the monitor's port, we expose it at the agent level. The environment connects
+to <code>agent.ap</code>, which is just a reference to <code>agent.monitor.ap</code>.</p>
+
+<p><strong>3. Internal wiring is hidden:</strong></p>
+
+<p>The <code>driver.seq_item_port.connect(sequencer.seq_item_export)</code> connection is the agent's
+internal business. The environment doesn't know or care about it.</p>
+
+<!-- 4.6 Code Walkthrough: pkt_sequencer.sv -->
+<h2>4.6 Code Walkthrough: pkt_sequencer.sv</h2>
+
+<p>For our router, the sequencer is minimal:</p>
+
+<pre><code>class pkt_sequencer extends uvm_sequencer #(pkt_seq_item);
+
+  `uvm_component_utils(pkt_sequencer)
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+endclass</code></pre>
+
+<p><strong>That's it.</strong> The base <code>uvm_sequencer</code> handles:</p>
+<ul>
+  <li>Item arbitration between competing sequences</li>
+  <li>The <code>seq_item_export</code> port that connects to the driver</li>
+  <li>Sequence starting and stopping</li>
+  <li>Item buffering</li>
+</ul>
+
+<p>You only need more if you have protocol-specific sequencer requirements.</p>
+
+<h3>When Would You Customize the Sequencer?</h3>
+
+<pre><code>class advanced_sequencer extends uvm_sequencer #(pkt_seq_item);
+  `uvm_component_utils(advanced_sequencer)
+
+  // Custom: track how many packets have been sequenced
+  int unsigned pkt_count = 0;
+
+  // Custom: reference to a shared resource (e.g., routing table)
+  routing_table_t route_tbl;
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+    // Get routing table from config_db for sequences to reference
+    if (!uvm_config_db#(routing_table_t)::get(this, "", "route_tbl", route_tbl))
+      `uvm_warning("SEQ", "No routing table configured")
+  endfunction
+
+endclass</code></pre>
+
+<!-- 4.7 PREDICT -->
+<h2>4.7 PREDICT: What Breaks If You Create a Sequencer in a Passive Agent?</h2>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: What Breaks If You Create a Sequencer in a Passive Agent?</div>
+  <div class="predict-content">
+    <p>You accidentally remove the <code>if (is_active == UVM_ACTIVE)</code> check and always create
+    all three sub-components, even in passive mode. What happens?</p>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><strong>Several things go wrong, some subtle:</strong></p>
+        <ol>
+          <li><strong>Wasted resources.</strong> The sequencer and driver are created but never used. This
+             wastes memory and adds noise to the topology printout and log messages.</li>
+          <li><strong>The driver tries to get a virtual interface.</strong> In its <code>build_phase</code>, the driver
+             calls <code>config_db::get</code> for the virtual interface. If the passive agent's interface
+             is connected to a DUT <em>output</em> port, the driver would try to drive an output &mdash; a
+             signal conflict.</li>
+          <li><strong>The driver's <code>run_phase</code> calls <code>get_next_item</code>.</strong> Since no sequence is started
+             on the passive agent's sequencer, the driver blocks forever waiting for an item.
+             This isn't a simulation-ending error, but it creates a "zombie" task consuming
+             simulator resources.</li>
+          <li><strong>Confusing debug output.</strong> When you print the topology, you see a driver and
+             sequencer inside what's supposed to be a monitoring-only agent. This confuses
+             anyone reading the logs.</li>
+        </ol>
+        <blockquote>
+          <strong>Lesson:</strong> Always gate component creation on the <code>is_active</code> flag. This is one
+          of the most basic and important agent design patterns.
+        </blockquote>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 4.8 Exercise 1 -->
+<h2>4.8 Exercise 1: Create a Passive Monitoring-Only Agent</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Create a Passive Monitoring-Only Agent</div>
+  <div class="exercise-content">
+    <p>Using the <code>pkt_agent</code> code from section 4.5 as a reference, write a standalone
+    passive agent called <code>pkt_output_agent</code> that:</p>
+
+    <ol>
+      <li>Always creates a monitor (never a driver or sequencer)</li>
+      <li>Gets its virtual interface from a config object</li>
+      <li>Exposes the monitor's analysis port at the agent level</li>
+      <li>Does NOT extend or reuse <code>pkt_agent</code> &mdash; write it from scratch as a simpler class</li>
+    </ol>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>class pkt_output_agent extends uvm_agent;
+
+  `uvm_component_utils(pkt_output_agent)
+
+  pkt_monitor monitor;
+  uvm_analysis_port #(pkt_seq_item) ap;
+  virtual pkt_if vif;
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+    is_active = UVM_PASSIVE;  // Hardcode to passive
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+
+    // Get virtual interface
+    if (!uvm_config_db#(virtual pkt_if)::get(this, "", "vif", vif))
+      `uvm_fatal("OUT_AGENT", "No virtual interface configured")
+
+    // Create monitor and pass interface
+    monitor = pkt_monitor::type_id::create("monitor", this);
+    uvm_config_db#(virtual pkt_if)::set(this, "monitor", "vif", vif);
+  endfunction
+
+  function void connect_phase(uvm_phase phase);
+    super.connect_phase(phase);
+    ap = monitor.ap;
+  endfunction
+
+endclass</code></pre>
+
+        <blockquote>
+          <strong>Trade-off:</strong> A dedicated passive agent is simpler but means two classes to
+          maintain. A configurable agent (<code>is_active = UVM_ACTIVE/UVM_PASSIVE</code>) is more
+          flexible but slightly more complex. Both are valid approaches in industry.
+        </blockquote>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 4.9 Exercise 2 -->
+<h2>4.9 Exercise 2: Add a Configuration Knob to the Agent</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Add a Configuration Knob to the Agent</div>
+  <div class="exercise-content">
+    <p>Add a configuration option called <code>inject_idle_cycles</code> to the agent. When enabled,
+    the driver should insert 1&ndash;3 random idle cycles between packets (to test DUT behavior
+    with non-back-to-back traffic).</p>
+
+    <h3>Steps</h3>
+    <ol>
+      <li>Add <code>rand bit [1:0] idle_cycles</code> to <code>pkt_agent_cfg</code></li>
+      <li>Add <code>bit inject_idle_cycles = 0</code> to <code>pkt_agent_cfg</code> as the enable flag</li>
+      <li>Modify the driver to read the config and insert idles when enabled</li>
+      <li>Show how a test would set this option</li>
+    </ol>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>// In pkt_agent_cfg:
+bit inject_idle_cycles = 0;    // Enable idle injection?
+int min_idle_cycles    = 1;    // Minimum idle cycles between packets
+int max_idle_cycles    = 3;    // Maximum idle cycles between packets
+
+// In pkt_driver (add a cfg handle and modify run_phase):
+class pkt_driver extends uvm_driver #(pkt_seq_item);
+  pkt_agent_cfg cfg;
+
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+    if (!uvm_config_db#(pkt_agent_cfg)::get(this, "", "cfg", cfg))
+      `uvm_fatal("DRV", "No configuration found")
+    // ... get vif ...
+  endfunction
+
+  task run_phase(uvm_phase phase);
+    // ... init and reset ...
+    forever begin
+      seq_item_port.get_next_item(item);
+      drive_packet(item);
+      seq_item_port.item_done();
+
+      // Insert random idle cycles if configured
+      if (cfg.inject_idle_cycles) begin
+        int idle_count;
+        idle_count = $urandom_range(cfg.max_idle_cycles, cfg.min_idle_cycles);
+        `uvm_info("DRV", $sformatf("Inserting %0d idle cycles", idle_count),
+                  UVM_HIGH)
+        repeat (idle_count) @(vif.driver_cb);
+      end
+    end
+  endtask
+endclass
+
+// In a test:
+function void build_phase(uvm_phase phase);
+  super.build_phase(phase);
+  // Create env config with idle injection enabled
+  env_cfg.in_agent_cfg.inject_idle_cycles = 1;
+  env_cfg.in_agent_cfg.max_idle_cycles    = 5;  // Override default
+endfunction</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 4.10 Debugging Scenario -->
+<h2>4.10 Debugging Scenario: "Agent Works Standalone but Breaks in Env"</h2>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: Agent Works Standalone but Breaks in Env</div>
+  <div class="predict-content">
+    <p><strong>Situation:</strong> You developed and tested <code>pkt_agent</code> in isolation &mdash; it works
+    perfectly in a simple test environment. Now you integrate it into the full
+    <code>pkt_router_env</code>, and the simulation crashes with a null handle error in the driver.</p>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <h4>Step 1: Check the error message</h4>
+        <p>UVM error messages include the component hierarchy path. Is the error from
+        <code>uvm_test_top.env.in_agent.driver</code> or from somewhere unexpected?</p>
+
+        <h4>Step 2: Check config_db scoping</h4>
+        <p>The most common cause is a <code>config_db::set</code> scope mismatch. In your standalone test,
+        you probably used:</p>
+
+<pre><code>// Standalone test (WORKS):
+uvm_config_db#(virtual pkt_if)::set(null, "uvm_test_top.agent*", "vif", intf);</code></pre>
+
+        <p>But in the full environment, the agent's path has changed:</p>
+
+<pre><code>// In the full env (path is DIFFERENT):
+uvm_config_db#(virtual pkt_if)::set(null, "uvm_test_top.env.in_agent*", "vif", intf);
+//                                         ^^^^^^^^^^^^
+//                                         New hierarchy level!</code></pre>
+
+        <h4>Step 3: Use config_db debug</h4>
+
+<pre><code>// Add this before run_test() to see all config_db operations:
+uvm_config_db_options::turn_on_tracing();</code></pre>
+
+        <p>This prints every <code>set</code> and <code>get</code> call with full paths, making it easy to spot
+        scope mismatches.</p>
+
+        <h4>Step 4: Check factory registration</h4>
+        <p>If the agent uses factory overrides from the standalone test that aren't registered in
+        the full environment, components may be created with unexpected types (or not created
+        at all).</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 4.11 Common Misunderstanding: Agent Reuse -->
+<h2>4.11 Common Misunderstanding: Agent Reuse Across Projects</h2>
+
+<blockquote>"I'll just copy the agent directory to my new project."</blockquote>
+
+<p>This works, but proper reuse means the agent shouldn't need modification:</p>
+
+<h3>What Makes an Agent Reusable</h3>
+
+<table>
+  <thead>
+    <tr><th>Feature</th><th>Reusable Design</th><th>Non-Reusable Design</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Interface</td><td>Defined in the agent package</td><td>Hard-coded in testbench</td></tr>
+    <tr><td>Configuration</td><td>Through config object</td><td>Hard-coded constants</td></tr>
+    <tr><td>Active/passive</td><td>Configurable via <code>is_active</code></td><td>Always active</td></tr>
+    <tr><td>Coverage</td><td>Optional, controlled by config</td><td>Always on, hard-coded bins</td></tr>
+    <tr><td>Checks</td><td>Optional, controlled by config</td><td>Hard-coded protocol checks</td></tr>
+    <tr><td>DUT-specific logic</td><td>None in agent</td><td>DUT-specific checks in monitor</td></tr>
+  </tbody>
+</table>
+
+<h3>The Rule of Thumb</h3>
+
+<p><strong>The agent should know everything about the PROTOCOL but nothing about the DUT.</strong></p>
+
+<ul>
+  <li>Protocol-level knowledge (packet format, timing rules): belongs in the agent.</li>
+  <li>DUT-level knowledge (expected routing behavior, error response policy): belongs in
+    the environment or scoreboard.</li>
+</ul>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 260" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Agent box -->
+    <rect x="20" y="10" width="520" height="110" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="2"/>
+    <text x="40" y="34" fill="#0969da" font-size="13" font-weight="bold">Agent (protocol-level, reusable)</text>
+    <circle cx="50" cy="56" r="3" fill="#0969da"/>
+    <text x="62" y="60" fill="#1f2328" font-size="12">Knows packet format</text>
+    <circle cx="50" cy="76" r="3" fill="#0969da"/>
+    <text x="62" y="80" fill="#1f2328" font-size="12">Knows valid/ready handshake</text>
+    <circle cx="50" cy="96" r="3" fill="#0969da"/>
+    <text x="62" y="100" fill="#1f2328" font-size="12">Checks protocol timing rules</text>
+    <circle cx="300" cy="56" r="3" fill="#cf222e"/>
+    <text x="312" y="60" fill="#cf222e" font-size="12">Does NOT know what the DUT does with packets</text>
+    <!-- Scoreboard box -->
+    <rect x="20" y="140" width="520" height="110" rx="6" fill="rgba(63,185,80,0.08)" stroke="#1a7f37" stroke-width="2"/>
+    <text x="40" y="164" fill="#1a7f37" font-size="13" font-weight="bold">Scoreboard (DUT-level, project-specific)</text>
+    <circle cx="50" cy="186" r="3" fill="#1a7f37"/>
+    <text x="62" y="190" fill="#1f2328" font-size="12">Knows routing algorithm</text>
+    <circle cx="50" cy="206" r="3" fill="#1a7f37"/>
+    <text x="62" y="210" fill="#1f2328" font-size="12">Knows priority arbitration rules</text>
+    <circle cx="50" cy="226" r="3" fill="#1a7f37"/>
+    <text x="62" y="230" fill="#1f2328" font-size="12">Compares expected vs actual packets</text>
+    <circle cx="300" cy="186" r="3" fill="#1a7f37"/>
+    <text x="312" y="190" fill="#1f2328" font-size="12">Uses agent's monitor output</text>
+  </svg>
+  <div class="diagram-caption">Clean separation: agent knows protocol, scoreboard knows DUT behavior.</div>
+</div>
+
+<!-- 4.12 Common Misunderstanding: Sequencer Arbitration -->
+<h2>4.12 Common Misunderstanding: Sequencer Arbitration</h2>
+
+<blockquote>"I have two sequences running on the same sequencer. Why does one starve the other?"</blockquote>
+
+<h3>Default Arbitration: FIFO</h3>
+
+<p>By default, the sequencer uses <code>UVM_SEQ_ARB_FIFO</code>. Items are served in the order
+they arrive &mdash; first come, first served. If Sequence A generates items faster than
+Sequence B, A will dominate the bus.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 600 190" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Sequence A -->
+    <text x="20" y="30" fill="#0969da" font-size="12" font-weight="bold">Sequence A:</text>
+    <line x1="120" y1="26" x2="540" y2="26" stroke="#d0d7de" stroke-width="1"/>
+    <rect x="140" y="14" width="50" height="24" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="165" y="30" fill="#1f2328" font-size="11" text-anchor="middle">A1</text>
+    <rect x="220" y="14" width="50" height="24" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="245" y="30" fill="#1f2328" font-size="11" text-anchor="middle">A2</text>
+    <rect x="300" y="14" width="50" height="24" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="325" y="30" fill="#1f2328" font-size="11" text-anchor="middle">A3</text>
+    <rect x="440" y="14" width="50" height="24" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="465" y="30" fill="#1f2328" font-size="11" text-anchor="middle">A4</text>
+    <!-- Sequence B -->
+    <text x="20" y="76" fill="#1a7f37" font-size="12" font-weight="bold">Sequence B:</text>
+    <line x1="120" y1="72" x2="540" y2="72" stroke="#d0d7de" stroke-width="1"/>
+    <rect x="340" y="60" width="50" height="24" rx="4" fill="rgba(63,185,80,0.15)" stroke="#1a7f37" stroke-width="1.5"/>
+    <text x="365" y="76" fill="#1f2328" font-size="11" text-anchor="middle">B1</text>
+    <!-- Arrows down -->
+    <line x1="165" y1="38" x2="165" y2="110" stroke="#0969da" stroke-width="1" stroke-dasharray="3,3"/>
+    <line x1="245" y1="38" x2="245" y2="110" stroke="#0969da" stroke-width="1" stroke-dasharray="3,3"/>
+    <line x1="325" y1="38" x2="325" y2="110" stroke="#0969da" stroke-width="1" stroke-dasharray="3,3"/>
+    <line x1="365" y1="84" x2="405" y2="110" stroke="#1a7f37" stroke-width="1" stroke-dasharray="3,3"/>
+    <line x1="465" y1="38" x2="485" y2="110" stroke="#0969da" stroke-width="1" stroke-dasharray="3,3"/>
+    <!-- Sequencer output -->
+    <text x="20" y="130" fill="#1f2328" font-size="12" font-weight="bold">Sequencer:</text>
+    <rect x="140" y="115" width="50" height="24" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="165" y="131" fill="#1f2328" font-size="11" text-anchor="middle">A1</text>
+    <rect x="220" y="115" width="50" height="24" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="245" y="131" fill="#1f2328" font-size="11" text-anchor="middle">A2</text>
+    <rect x="300" y="115" width="50" height="24" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="325" y="131" fill="#1f2328" font-size="11" text-anchor="middle">A3</text>
+    <rect x="380" y="115" width="50" height="24" rx="4" fill="rgba(63,185,80,0.15)" stroke="#1a7f37" stroke-width="1.5"/>
+    <text x="405" y="131" fill="#1f2328" font-size="11" text-anchor="middle">B1</text>
+    <rect x="460" y="115" width="50" height="24" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="485" y="131" fill="#1f2328" font-size="11" text-anchor="middle">A4</text>
+    <text x="530" y="131" fill="#656d76" font-size="11">...</text>
+    <!-- Note -->
+    <text x="300" y="168" fill="#656d76" font-size="11" text-anchor="middle">(B1 inserted when A has a gap in FIFO order)</text>
+  </svg>
+  <div class="diagram-caption">With FIFO arbitration, a faster sequence can starve a slower one.</div>
+</div>
+
+<h3>Fixing Starvation</h3>
+
+<pre><code>// In the test or environment:
+agent.sequencer.set_arbitration(UVM_SEQ_ARB_STRICT_FIFO);
+
+// Then set sequence priorities:
+seq_a.start(agent.sequencer, null, 100);  // priority 100 (lower)
+seq_b.start(agent.sequencer, null, 200);  // priority 200 (higher)</code></pre>
+
+<p>With <code>UVM_SEQ_ARB_STRICT_FIFO</code>, higher-priority sequences always go first. Within the
+same priority level, it's FIFO.</p>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall</div>
+  <div class="pitfall-content">
+    <p>Strict priority can cause the inverse problem &mdash; the low-priority
+    sequence may starve completely. Use <code>UVM_SEQ_ARB_WEIGHTED</code> or round-robin virtual
+    sequences for fair sharing.</p>
+  </div>
+</div>
+
+<!-- 4.13 Checkpoint Quiz -->
+<h2>4.13 Checkpoint Quiz</h2>
+
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> What is the main purpose of an agent in UVM?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> To run simulation phases</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> To bundle protocol-specific components (driver, monitor, sequencer) for reuse</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> To create test scenarios</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> To compute coverage</div>
+    </div>
+    <div class="quiz-explanation"><strong>b)</strong> The agent bundles driver, monitor, and sequencer into a single reusable
+    component that encapsulates all protocol-level interaction logic.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> In a passive agent, which components should be created?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Driver and sequencer only</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> Monitor only</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Driver, monitor, and sequencer</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> Sequencer only</div>
+    </div>
+    <div class="quiz-explanation"><strong>b)</strong> A passive agent only monitors &mdash; it creates only the monitor. No driver or
+    sequencer, since they would have nothing to do (and might cause problems).</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> What is the default arbitration mode of <code>uvm_sequencer</code>?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> <code>UVM_SEQ_ARB_RANDOM</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> <code>UVM_SEQ_ARB_STRICT_FIFO</code></div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">c</span> <code>UVM_SEQ_ARB_FIFO</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> <code>UVM_SEQ_ARB_WEIGHTED</code></div>
+    </div>
+    <div class="quiz-explanation"><strong>c)</strong> <code>UVM_SEQ_ARB_FIFO</code> &mdash; items are served in the order they arrive. This is
+    the simplest arbitration mode and works well when only one sequence runs at a time.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> Where should the driver-sequencer connection be made?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> In the test's <code>build_phase</code></div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> In the agent's <code>connect_phase</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> In the environment's <code>connect_phase</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> In the driver's <code>build_phase</code></div>
+    </div>
+    <div class="quiz-explanation"><strong>b)</strong> The agent's <code>connect_phase</code> is where internal wiring belongs. The
+    driver-sequencer connection is an internal implementation detail of the agent.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> What does <code>ap = monitor.ap;</code> accomplish in the agent's <code>connect_phase</code>?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Creates a new analysis port</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> Copies the monitor's data to the agent</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">c</span> Makes the agent's <code>ap</code> reference the monitor's analysis port, exposing it externally</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> Connects the monitor to the scoreboard</div>
+    </div>
+    <div class="quiz-explanation"><strong>c)</strong> It makes <code>agent.ap</code> point to the same analysis port as <code>monitor.ap</code>. This
+    is not a copy or a new port &mdash; it's a reference. External components (scoreboard,
+    coverage) can connect to <code>agent.ap</code> without knowing about the monitor inside.</div>
+  </div>
+</div>
+
+<!-- 4.14 Extension: Multiple Agents -->
+<h2>4.14 Extension: Multiple Agents in an Environment</h2>
+
+<p>Our full testbench needs multiple agents &mdash; one for each input port and one for each
+output port. Here's a preview of how that looks:</p>
+
+<pre><code>class pkt_router_env extends uvm_env;
+  `uvm_component_utils(pkt_router_env)
+
+  pkt_agent     in_agents[];   // Dynamic array of input agents
+  pkt_agent     out_agents[];  // Dynamic array of output agents (passive)
+  pkt_scoreboard scoreboard;
+
+  pkt_router_env_cfg cfg;
+
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+
+    // Get environment config
+    if (!uvm_config_db#(pkt_router_env_cfg)::get(this, "", "cfg", cfg))
+      `uvm_fatal("ENV", "No env config")
+
+    // Create input agents (active)
+    in_agents = new[cfg.num_input_ports];
+    foreach (in_agents[i]) begin
+      string name = $sformatf("in_agent_%0d", i);
+      pkt_agent_cfg agent_cfg = pkt_agent_cfg::type_id::create($sformatf("in_cfg_%0d", i));
+      agent_cfg.is_active = UVM_ACTIVE;
+      agent_cfg.vif = cfg.in_vifs[i];
+      uvm_config_db#(pkt_agent_cfg)::set(this, name, "cfg", agent_cfg);
+      in_agents[i] = pkt_agent::type_id::create(name, this);
+    end
+
+    // Create output agents (passive)
+    out_agents = new[cfg.num_output_ports];
+    foreach (out_agents[i]) begin
+      string name = $sformatf("out_agent_%0d", i);
+      pkt_agent_cfg agent_cfg = pkt_agent_cfg::type_id::create($sformatf("out_cfg_%0d", i));
+      agent_cfg.is_active = UVM_PASSIVE;
+      agent_cfg.vif = cfg.out_vifs[i];
+      uvm_config_db#(pkt_agent_cfg)::set(this, name, "cfg", agent_cfg);
+      out_agents[i] = pkt_agent::type_id::create(name, this);
+    end
+
+    // Create scoreboard
+    scoreboard = pkt_scoreboard::type_id::create("scoreboard", this);
+  endfunction
+endclass</code></pre>
+
+<p>This creates a scalable environment that works for any number of ports &mdash; all
+configured through the <code>pkt_router_env_cfg</code> object.</p>
+
+<p>We'll explore the environment and configuration in detail in Lesson 5.</p>
+
+<!-- 4.15 Common Pitfalls Summary -->
+<h2>4.15 Common Pitfalls Summary</h2>
+
+<table>
+  <thead>
+    <tr><th>Pitfall</th><th>Symptom</th><th>Fix</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Creating driver in passive agent</td><td>Signal conflicts on output port</td><td>Gate creation with <code>is_active</code> check</td></tr>
+    <tr><td>Forgetting connect_phase wiring</td><td>Driver never receives items, hangs</td><td>Connect <code>driver.seq_item_port</code> to <code>sequencer.seq_item_export</code></td></tr>
+    <tr><td>Config scope mismatch after integration</td><td><code>config_db::get</code> fails in agent</td><td>Update scope strings to match new hierarchy path</td></tr>
+    <tr><td>Not exposing monitor's analysis port</td><td>Environment can't reach monitor data</td><td>Set <code>ap = monitor.ap</code> in <code>connect_phase</code></td></tr>
+    <tr><td>Hard-coding DUT-specific logic in agent</td><td>Agent can't be reused</td><td>Put DUT-specific logic in scoreboard/env</td></tr>
+  </tbody>
+</table>
+
+<!-- Bottom nav -->
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-3" onclick="UVMTutorial.navigateToLesson(3);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn" href="#lesson-5" onclick="UVMTutorial.navigateToLesson(5);return false">Next &rarr;</a>
+</div>

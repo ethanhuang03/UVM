@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 250" width="700" height="250">
+  <style>
+    text { font-family: Inter, system-ui, sans-serif; fill: #1f2328; }
+    .title { font-size: 12px; font-weight: 600; }
+    .label { font-size: 10px; }
+    .small { font-size: 9px; opacity: 0.6; }
+    .sig-name { font-size: 10px; font-family: "JetBrains Mono", "Fira Code", monospace; }
+  </style>
+
+  <!-- Signal Level Section -->
+  <rect x="20" y="10" width="660" height="100" rx="6" fill="#f8f9fa" fill-opacity="0.4" stroke="#9a6700" stroke-width="1.5"/>
+  <text x="40" y="30" class="title" fill="#9a6700">Signal Level (Waveform View)</text>
+
+  <!-- Clock signal -->
+  <text x="50" y="52" class="sig-name" fill="#1f2328" opacity="0.7">clk</text>
+  <polyline points="100,55 100,42 115,42 115,55 130,55 130,42 145,42 145,55 160,55 160,42 175,42 175,55 190,55 190,42 205,42 205,55 220,55 220,42 235,42 235,55 250,55 250,42 265,42 265,55 280,55 280,42 295,42 295,55 310,55 310,42 325,42 325,55 340,55 340,42 355,42 355,55 370,55 370,42 385,42 385,55 400,55" fill="none" stroke="#d0d7de" stroke-width="1.2" opacity="0.5"/>
+
+  <!-- Valid signal -->
+  <text x="50" y="72" class="sig-name" fill="#1a7f37">valid</text>
+  <polyline points="100,75 130,75 130,62 280,62 280,75 340,75 340,62 400,62" fill="none" stroke="#1a7f37" stroke-width="1.5"/>
+
+  <!-- Data signal -->
+  <text x="50" y="87" class="sig-name" fill="#0969da">data</text>
+  <polyline points="100,90 130,82 130,90" fill="none" stroke="#0969da" stroke-width="1.2"/>
+  <rect x="130" y="80" width="150" height="12" rx="2" fill="#0969da" fill-opacity="0.15" stroke="#0969da" stroke-width="1"/>
+  <text x="205" y="90" font-size="8" text-anchor="middle" fill="#0969da" font-family="Inter, system-ui, sans-serif">0xA5 0x3C 0xFF ...</text>
+  <polyline points="280,82 280,90 340,90 340,82" fill="none" stroke="#0969da" stroke-width="1.2"/>
+  <rect x="340" y="80" width="60" height="12" rx="2" fill="#0969da" fill-opacity="0.15" stroke="#0969da" stroke-width="1"/>
+
+  <!-- Ready signal -->
+  <text x="50" y="102" class="sig-name" fill="#9a6700">ready</text>
+  <polyline points="100,105 115,105 115,95 265,95 265,105 355,105 355,95 400,95" fill="none" stroke="#9a6700" stroke-width="1.5"/>
+
+  <!-- Time markers -->
+  <g fill="#1f2328" opacity="0.3" font-size="8" font-family="Inter, system-ui, sans-serif">
+    <text x="100" y="107">0ns</text>
+    <text x="200" y="107">50ns</text>
+    <text x="300" y="107">100ns</text>
+    <text x="400" y="107">150ns</text>
+  </g>
+
+  <!-- Many cycles annotation -->
+  <text x="450" y="55" class="small" fill="#9a6700" opacity="0.8">Many clock cycles</text>
+  <text x="450" y="68" class="small" fill="#9a6700" opacity="0.8">Signal toggling</text>
+  <text x="450" y="81" class="small" fill="#9a6700" opacity="0.8">Timing-dependent</text>
+
+  <!-- Abstraction arrow -->
+  <path d="M350,120 L350,140" stroke="#8250df" stroke-width="2" marker-end="url(#svt-arr)" fill="none"/>
+  <text x="370" y="135" class="label" fill="#8250df" font-weight="600">Abstraction</text>
+
+  <defs>
+    <marker id="svt-arr" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto"><path d="M0,0 L10,3.5 L0,7" fill="#8250df"/></marker>
+  </defs>
+
+  <!-- Transaction Level Section -->
+  <rect x="20" y="150" width="660" height="85" rx="6" fill="#f8f9fa" fill-opacity="0.4" stroke="#0969da" stroke-width="1.5"/>
+  <text x="40" y="170" class="title" fill="#0969da">Transaction Level (Object View)</text>
+
+  <!-- Transaction object -->
+  <rect x="50" y="180" width="600" height="42" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.2"/>
+
+  <!-- Fields -->
+  <rect x="55" y="185" width="100" height="32" rx="4" fill="#0969da" fill-opacity="0.08"/>
+  <text x="105" y="199" class="label" text-anchor="middle" fill="#0969da">src_addr</text>
+  <text x="105" y="212" class="small" text-anchor="middle" fill="#0969da" opacity="0.8">= 0xA5</text>
+
+  <rect x="165" y="185" width="100" height="32" rx="4" fill="#0969da" fill-opacity="0.08"/>
+  <text x="215" y="199" class="label" text-anchor="middle" fill="#0969da">dst_addr</text>
+  <text x="215" y="212" class="small" text-anchor="middle" fill="#0969da" opacity="0.8">= 0x3C</text>
+
+  <rect x="275" y="185" width="180" height="32" rx="4" fill="#1a7f37" fill-opacity="0.08"/>
+  <text x="365" y="199" class="label" text-anchor="middle" fill="#1a7f37">payload</text>
+  <text x="365" y="212" class="small" text-anchor="middle" fill="#1a7f37" opacity="0.8">= byte[128]</text>
+
+  <rect x="465" y="185" width="80" height="32" rx="4" fill="#9a6700" fill-opacity="0.08"/>
+  <text x="505" y="199" class="label" text-anchor="middle" fill="#9a6700">priority</text>
+  <text x="505" y="212" class="small" text-anchor="middle" fill="#9a6700" opacity="0.8">= HIGH</text>
+
+  <rect x="555" y="185" width="90" height="32" rx="4" fill="#8250df" fill-opacity="0.08"/>
+  <text x="600" y="199" class="label" text-anchor="middle" fill="#8250df">crc_ok</text>
+  <text x="600" y="212" class="small" text-anchor="middle" fill="#8250df" opacity="0.8">= true</text>
+
+  <!-- Annotation -->
+  <text x="350" y="247" class="small" text-anchor="middle" fill="#0969da" opacity="0.8">One object represents an entire transfer -- no timing details</text>
+</svg>

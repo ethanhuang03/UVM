@@ -1,0 +1,1120 @@
+<!-- Lesson 13 content -->
+<h1>Lesson 13: Clocking Blocks, Timing, and Synchronization &mdash; Getting It Right</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 50-70 minutes</span>
+  <span><strong>Prerequisites:</strong> Lessons 0-12 (Agents, Environments, Phases)</span>
+</div>
+
+<p>You have a testbench that compiles, runs, and produces transactions. Then one
+day, a test fails intermittently. Sometimes the monitor samples the wrong data.
+Sometimes the driver's write appears one cycle late. The waveform looks fine at
+a glance, but zooming into the clock edge reveals signals changing at the exact
+same simulation time as the clock &mdash; a <strong>race condition</strong>.</p>
+
+<p>This lesson teaches you how to eliminate timing ambiguity from your testbench
+using SystemVerilog's clocking blocks, modports, and synchronization patterns.</p>
+
+<p>By the end, you will be able to:</p>
+
+<ol>
+  <li>Explain why race conditions occur without clocking blocks.</li>
+  <li>Design clocking blocks with correct input and output skews.</li>
+  <li>Use modports to enforce signal direction discipline.</li>
+  <li>Synchronize drivers and monitors to the clock correctly.</li>
+  <li>Handle multi-clock domain verification.</li>
+  <li>Debug the most common timing-related testbench failures.</li>
+</ol>
+
+<h2>13.1 Why Clocking Blocks Matter: Avoiding Race Conditions</h2>
+
+<h3>The Race Condition Problem</h3>
+
+<p>In Verilog and SystemVerilog, signals driven and sampled in the same <code>always
+@(posedge clk)</code> block can create race conditions. The IEEE 1800 standard
+defines <strong>simulation regions</strong> within each time step:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 180" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <text x="280" y="18" fill="#0969da" text-anchor="middle" font-weight="700" font-size="13">One Simulation Time Step</text>
+    <!-- Region boxes -->
+    <rect x="10" y="28" width="100" height="80" rx="4" fill="#ffebe9" stroke="#cf222e" stroke-width="1.5"/>
+    <text x="60" y="48" fill="#cf222e" text-anchor="middle" font-weight="600" font-size="11">Active</text>
+    <text x="60" y="64" fill="#1f2328" text-anchor="middle" font-size="9">blocking</text>
+    <text x="60" y="76" fill="#1f2328" text-anchor="middle" font-size="9">assigns</text>
+    <text x="60" y="88" fill="#1f2328" text-anchor="middle" font-size="9">module eval</text>
+
+    <rect x="116" y="28" width="100" height="80" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="166" y="48" fill="#656d76" text-anchor="middle" font-weight="600" font-size="11">Inactive</text>
+
+    <rect x="222" y="28" width="100" height="80" rx="4" fill="rgba(240,136,62,0.1)" stroke="#f0883e" stroke-width="1.5"/>
+    <text x="272" y="48" fill="#f0883e" text-anchor="middle" font-weight="600" font-size="11">NBA</text>
+    <text x="272" y="64" fill="#1f2328" text-anchor="middle" font-size="9">non-blocking</text>
+    <text x="272" y="76" fill="#1f2328" text-anchor="middle" font-size="9">assigns (<=)</text>
+
+    <rect x="328" y="28" width="100" height="80" rx="4" fill="rgba(56,193,114,0.1)" stroke="#3ac16e" stroke-width="1.5"/>
+    <text x="378" y="48" fill="#3ac16e" text-anchor="middle" font-weight="600" font-size="11">Observed</text>
+    <text x="378" y="64" fill="#1f2328" text-anchor="middle" font-size="9">clocking block</text>
+    <text x="378" y="76" fill="#1f2328" text-anchor="middle" font-size="9">inputs sampled</text>
+
+    <rect x="434" y="28" width="110" height="80" rx="4" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="489" y="48" fill="#0969da" text-anchor="middle" font-weight="600" font-size="11">Reactive</text>
+    <text x="489" y="64" fill="#1f2328" text-anchor="middle" font-size="9">program block</text>
+    <text x="489" y="76" fill="#1f2328" text-anchor="middle" font-size="9">reactive code</text>
+
+    <!-- Labels below -->
+    <line x1="60" y1="108" x2="60" y2="128" stroke="#cf222e" stroke-width="1"/>
+    <text x="60" y="142" fill="#cf222e" text-anchor="middle" font-size="10" font-weight="600">DUT logic</text>
+    <text x="60" y="156" fill="#656d76" text-anchor="middle" font-size="9">executes</text>
+
+    <line x1="272" y1="108" x2="272" y2="128" stroke="#f0883e" stroke-width="1"/>
+    <text x="272" y="142" fill="#f0883e" text-anchor="middle" font-size="10" font-weight="600">DUT FF</text>
+    <text x="272" y="156" fill="#656d76" text-anchor="middle" font-size="9">updates</text>
+
+    <line x1="378" y1="108" x2="378" y2="128" stroke="#3ac16e" stroke-width="1"/>
+    <text x="378" y="142" fill="#3ac16e" text-anchor="middle" font-size="10" font-weight="600">TB samples</text>
+    <text x="378" y="156" fill="#656d76" text-anchor="middle" font-size="9">via CB</text>
+  </svg>
+  <div class="diagram-caption">Simulation regions within a single time step</div>
+</div>
+
+<p>Without clocking blocks, a testbench driver using <code>@(posedge clk)</code> and blocking
+assignments can drive signals in the <strong>Active</strong> region &mdash; the same region where
+the DUT evaluates combinational logic. The result is non-deterministic: does the
+DUT see the old value or the new value?</p>
+
+<h3>The Solution</h3>
+
+<p>Clocking blocks solve this by enforcing a <strong>temporal separation</strong>:</p>
+
+<ul>
+  <li><strong>Input skew</strong> (<code>#1step</code>): Sample signals in the <strong>Preponed</strong> region, just
+    before the clock edge. This guarantees the testbench sees the value that was
+    stable before the edge.</li>
+  <li><strong>Output skew</strong> (<code>#1ns</code> or <code>#0</code>): Drive signals in the <strong>Re-Active</strong> or
+    <strong>NBA</strong> region, after the DUT has evaluated. This guarantees the DUT sees
+    the new value on the <strong>next</strong> clock edge, not the current one.</li>
+</ul>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 520 140" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Clock edges -->
+    <text x="10" y="24" fill="#656d76" font-size="11">clk edges:</text>
+    <line x1="140" y1="20" x2="140" y2="10" stroke="#d0d7de" stroke-width="2"/>
+    <line x1="140" y1="10" x2="140" y2="30" stroke="#d0d7de" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="140" y="42" fill="#656d76" text-anchor="middle" font-size="9">edge</text>
+    <line x1="370" y1="20" x2="370" y2="10" stroke="#d0d7de" stroke-width="2"/>
+    <line x1="370" y1="10" x2="370" y2="30" stroke="#d0d7de" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="370" y="42" fill="#656d76" text-anchor="middle" font-size="9">edge</text>
+    <!-- Timeline -->
+    <line x1="80" y1="20" x2="500" y2="20" stroke="#d0d7de" stroke-width="1"/>
+    <!-- Sample boxes -->
+    <rect x="90" y="54" width="90" height="34" rx="4" fill="rgba(56,193,114,0.1)" stroke="#3ac16e" stroke-width="1.5"/>
+    <text x="135" y="68" fill="#3ac16e" text-anchor="middle" font-size="10" font-weight="600">Sample</text>
+    <text x="135" y="82" fill="#656d76" text-anchor="middle" font-size="9">#1step before</text>
+    <rect x="320" y="54" width="90" height="34" rx="4" fill="rgba(56,193,114,0.1)" stroke="#3ac16e" stroke-width="1.5"/>
+    <text x="365" y="68" fill="#3ac16e" text-anchor="middle" font-size="10" font-weight="600">Sample</text>
+    <text x="365" y="82" fill="#656d76" text-anchor="middle" font-size="9">#1step before</text>
+    <!-- Drive boxes -->
+    <rect x="152" y="100" width="70" height="30" rx="4" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="187" y="114" fill="#0969da" text-anchor="middle" font-size="10" font-weight="600">Drive</text>
+    <text x="187" y="126" fill="#656d76" text-anchor="middle" font-size="9">#1ns after</text>
+    <rect x="382" y="100" width="70" height="30" rx="4" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="417" y="114" fill="#0969da" text-anchor="middle" font-size="10" font-weight="600">Drive</text>
+    <text x="417" y="126" fill="#656d76" text-anchor="middle" font-size="9">#1ns after</text>
+  </svg>
+  <div class="diagram-caption">Input sampling occurs before the edge; output driving occurs after</div>
+</div>
+
+<h2>13.2 Clocking Block Skew and Its Effect</h2>
+
+<h3>Input Skew: When to Sample</h3>
+
+<pre><code>clocking mon_cb @(posedge clk);
+    default input #1step;       // Sample BEFORE the clock edge
+    input data;
+    input valid;
+endclocking</code></pre>
+
+<p><code>#1step</code> means &ldquo;sample in the Preponed region&rdquo; &mdash; the last moment before the
+clock edge triggers any evaluation. This is the safest input skew because it
+guarantees you see the fully settled value from the previous cycle.</p>
+
+<p>Alternative: <code>#0</code> samples in the Observed region (after NBA updates but before
+Re-Active). This can also work but is slightly less deterministic in edge cases.</p>
+
+<h3>Output Skew: When to Drive</h3>
+
+<pre><code>clocking drv_cb @(posedge clk);
+    default input #1step output #1ns;
+    output data;
+    output valid;
+    input  ready;
+endclocking</code></pre>
+
+<p><code>#1ns</code> means &ldquo;drive 1 nanosecond after the clock edge.&rdquo; This ensures:</p>
+
+<ol>
+  <li>The DUT's current-cycle logic has already evaluated.</li>
+  <li>The driven value will be stable well before the <strong>next</strong> clock edge.</li>
+  <li>The drive time is visible in waveforms (you can see a 1ns gap).</li>
+</ol>
+
+<h3>Timing Diagram: Clocking Block Behavior</h3>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 220" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Clock -->
+    <text x="10" y="20" fill="#656d76" font-size="11">clk:</text>
+    <polyline points="70,24 70,10 100,10 100,24 130,24 130,10 160,10 160,24 190,24 190,10 220,10 220,24 250,24 250,10 280,10 280,24 310,24 310,10 340,10 340,24 370,24 370,10 400,10 400,24" fill="none" stroke="#d0d7de" stroke-width="1.5"/>
+    <!-- DUT data -->
+    <text x="10" y="54" fill="#656d76" font-size="11">DUT data:</text>
+    <rect x="85" y="38" width="55" height="24" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+    <text x="112" y="54" fill="#1f2328" text-anchor="middle" font-weight="600">A</text>
+    <rect x="195" y="38" width="55" height="24" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+    <text x="222" y="54" fill="#1f2328" text-anchor="middle" font-weight="600">B</text>
+    <rect x="305" y="38" width="55" height="24" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+    <text x="332" y="54" fill="#1f2328" text-anchor="middle" font-weight="600">C</text>
+    <!-- Sample indicators -->
+    <text x="10" y="90" fill="#3ac16e" font-size="11">mon_cb</text>
+    <text x="10" y="104" fill="#3ac16e" font-size="11">sampled:</text>
+    <line x1="100" y1="62" x2="100" y2="82" stroke="#3ac16e" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="100" y="96" fill="#3ac16e" text-anchor="middle" font-size="10" font-weight="600">A</text>
+    <text x="100" y="110" fill="#656d76" text-anchor="middle" font-size="8">#1step before</text>
+    <line x1="220" y1="62" x2="220" y2="82" stroke="#3ac16e" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="220" y="96" fill="#3ac16e" text-anchor="middle" font-size="10" font-weight="600">B</text>
+    <line x1="330" y1="62" x2="330" y2="82" stroke="#3ac16e" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="330" y="96" fill="#3ac16e" text-anchor="middle" font-size="10" font-weight="600">C</text>
+    <!-- Drive signal -->
+    <text x="10" y="148" fill="#0969da" font-size="11">drv_cb.valid</text>
+    <text x="10" y="162" fill="#0969da" font-size="11">driven:</text>
+    <polyline points="80,168 250,168 252,150 380,150 382,168 450,168" fill="none" stroke="#0969da" stroke-width="1.5"/>
+    <line x1="252" y1="150" x2="252" y2="180" stroke="#0969da" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="252" y="194" fill="#0969da" text-anchor="middle" font-size="9">drive happens</text>
+    <text x="252" y="206" fill="#656d76" text-anchor="middle" font-size="9">#1ns after edge</text>
+  </svg>
+  <div class="diagram-caption">Clocking block sampling and driving timing</div>
+</div>
+
+<h2>13.3 Interface vs. Modport vs. Clocking Block: When to Use Each</h2>
+
+<p>These three constructs serve different purposes and are used together:</p>
+
+<table>
+  <thead>
+    <tr><th>Construct</th><th>Purpose</th><th>Enforces Direction?</th><th>Enforces Timing?</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>interface</code></td><td>Bundle related signals</td><td>No</td><td>No</td></tr>
+    <tr><td><code>modport</code></td><td>Define port directions per user</td><td>Yes (compile-time)</td><td>No</td></tr>
+    <tr><td><code>clocking</code></td><td>Define sampling/driving timing</td><td>No</td><td>Yes</td></tr>
+  </tbody>
+</table>
+
+<h3>Best Practice: Use All Three Together</h3>
+
+<pre><code>interface pkt_router_if (input logic clk, input logic rst_n);
+
+    // Raw signals
+    logic valid, ready;
+    logic [7:0] data;
+
+    // Clocking block for driver
+    clocking drv_cb @(posedge clk);
+        default input #1step output #1ns;
+        output valid, data;
+        input  ready;
+    endclocking
+
+    // Clocking block for monitor
+    clocking mon_cb @(posedge clk);
+        default input #1step;
+        input valid, ready, data;
+    endclocking
+
+    // Modport for driver -- uses the driver clocking block
+    modport driver (
+        clocking drv_cb,
+        input clk, rst_n
+    );
+
+    // Modport for monitor -- uses the monitor clocking block
+    modport monitor (
+        clocking mon_cb,
+        input clk, rst_n
+    );
+
+    // Modport for DUT -- direct signal access (no clocking block)
+    modport dut (
+        input clk, rst_n,
+        input valid, data,
+        output ready
+    );
+endinterface</code></pre>
+
+<p>The actual packet router interface (<code>tb/interfaces/pkt_router_if.sv</code>) follows
+exactly this pattern. Let us examine the key parts.</p>
+
+<h3>From <code>pkt_router_if.sv</code>:</h3>
+
+<pre><code>// Driver clocking block
+clocking drv_cb @(posedge clk);
+    default input #1step output #1ns;
+
+    output in_valid;      // TB drives valid
+    output in_data;       // TB drives data
+    input  in_ready;      // TB samples ready from DUT
+
+    output out_ready;     // TB drives ready (as receiver)
+    input  out_valid;     // TB samples valid from DUT
+    input  out_data;      // TB samples data from DUT
+
+    // APB signals
+    output paddr, pwrite, psel, penable, pwdata;
+    input  prdata, pready, pslverr;
+endclocking
+
+// Monitor clocking block -- everything is input
+clocking mon_cb @(posedge clk);
+    default input #1step;
+    input in_valid, in_ready, in_data;
+    input out_valid, out_ready, out_data;
+    input paddr, pwrite, psel, penable, pwdata, prdata, pready, pslverr;
+endclocking</code></pre>
+
+<p>Notice that the monitor's clocking block has <strong>no outputs</strong>. A monitor must
+never drive signals. The clocking block enforces this structurally.</p>
+
+<h2>13.4 Synchronizing Drivers and Monitors to the Clock</h2>
+
+<h3>Driver Synchronization</h3>
+
+<p>The driver in <code>tb/agents/pkt_agent/pkt_driver.sv</code> uses the clocking block to
+drive signals:</p>
+
+<pre><code>virtual task drive_packet(pkt_seq_item pkt);
+    // Wait for clock edge, then drive via clocking block
+    @(vif.drv_cb);                    // Sync to clock
+    vif.drv_cb.valid &lt;= 1'b1;         // Drive AFTER the edge (#1ns skew)
+    vif.drv_cb.sop   &lt;= 1'b1;
+    vif.drv_cb.data  &lt;= pkt.src_addr;
+    wait_for_ready();                 // Wait for DUT handshake
+    // ...
+endtask</code></pre>
+
+<p>Key points:</p>
+
+<ol>
+  <li><code>@(vif.drv_cb)</code> synchronizes to the <strong>next clock edge</strong>. The task blocks until posedge clk.</li>
+  <li>Assignments to <code>vif.drv_cb.valid</code> use the NBA operator (<code>&lt;=</code>), but because we are going through a clocking block, the actual drive time is determined by the output skew (#1ns), not by the NBA region.</li>
+  <li><code>vif.drv_cb.ready</code> reads the DUT's ready signal as it was <strong>before</strong> the clock edge (#1step input skew).</li>
+</ol>
+
+<h3>Monitor Synchronization</h3>
+
+<pre><code>virtual task collect_packet();
+    // Wait for SOP with valid
+    @(vif.mon_cb);
+    while (!(vif.mon_cb.valid &amp;&amp; vif.mon_cb.sop)) begin
+        @(vif.mon_cb);
+    end
+
+    // Sample data -- guaranteed to be the settled value
+    observed_pkt.src_addr = vif.mon_cb.data;
+    // ...
+endtask</code></pre>
+
+<p>The monitor uses <code>mon_cb</code> which only has inputs. Every signal is sampled at
+<code>#1step</code> before the clock edge, ensuring the monitor sees stable, settled values.</p>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall: Mixing Clocking Block and Direct Access</div>
+  <div class="pitfall-content">
+<pre><code>// WRONG -- mixing direct access with clocking block
+@(vif.drv_cb);
+vif.drv_cb.valid &lt;= 1'b1;    // Driven at #1ns after edge (correct)
+vif.data &lt;= 8'hAB;           // Direct drive -- goes to NBA region (WRONG!)</code></pre>
+    <p>Mixing direct signal access (<code>vif.data</code>) with clocking block access
+    (<code>vif.drv_cb.data</code>) in the same module leads to unpredictable behavior. The
+    two drives happen at different times within the simulation step, potentially
+    causing glitches.</p>
+    <p><strong>Rule:</strong> Once you commit to using clocking blocks, use them consistently.
+    Never mix direct and clocking-block access for the same signal in the same module.</p>
+  </div>
+</div>
+
+<h2>13.5 Multi-Clock Domain Verification</h2>
+
+<p>Real designs often have multiple clock domains. The packet router's data path
+might run at one frequency while the APB interface runs at another.</p>
+
+<h3>Challenge: Clock Domain Crossing</h3>
+
+<p>When signals cross from one clock domain to another, metastability can occur.
+The verification challenge is:</p>
+
+<ol>
+  <li>Each agent must synchronize to its own clock.</li>
+  <li>Data transferred between domains may take multiple cycles to propagate.</li>
+  <li>The scoreboard must account for this latency.</li>
+</ol>
+
+<h3>Pattern: Separate Interfaces per Clock Domain</h3>
+
+<pre><code>// Fast clock domain -- data path
+interface pkt_data_if (input logic data_clk, input logic rst_n);
+    clocking drv_cb @(posedge data_clk);
+        default input #1step output #1ns;
+        output valid, data;
+        input  ready;
+    endclocking
+    // ...
+endinterface
+
+// Slow clock domain -- configuration
+interface apb_if (input logic apb_clk, input logic rst_n);
+    clocking mst_drv_cb @(posedge apb_clk);
+        default input #1step output #1ns;
+        output paddr, pwrite, psel, penable, pwdata;
+        input  prdata, pready, pslverr;
+    endclocking
+    // ...
+endinterface</code></pre>
+
+<h3>Pattern: Multi-Clock Monitor</h3>
+
+<p>When a monitor needs to observe signals in two clock domains:</p>
+
+<pre><code>class multi_clock_monitor extends uvm_monitor;
+    virtual pkt_data_if  data_vif;
+    virtual apb_if       apb_vif;
+
+    virtual task run_phase(uvm_phase phase);
+        fork
+            monitor_data_domain();
+            monitor_apb_domain();
+        join
+    endtask
+
+    // Each task syncs to its own clock
+    virtual task monitor_data_domain();
+        forever begin
+            @(data_vif.mon_cb);
+            // Sample data domain signals here
+        end
+    endtask
+
+    virtual task monitor_apb_domain();
+        forever begin
+            @(apb_vif.mon_cb);
+            // Sample APB domain signals here
+        end
+    endtask
+endclass</code></pre>
+
+<h3>Cross-Domain Timing Consideration</h3>
+
+<p>When verifying CDC (Clock Domain Crossing) paths, allow for synchronizer
+latency in your scoreboard:</p>
+
+<pre><code>// In the scoreboard: allow 2-3 destination-clock cycles for synchronizer
+class cdc_scoreboard extends uvm_scoreboard;
+    int max_sync_latency = 3;  // cycles
+
+    virtual task check_transfer(pkt_seq_item expected);
+        pkt_seq_item actual;
+
+        // Wait up to max_sync_latency cycles for the data to appear
+        fork
+            begin
+                repeat (max_sync_latency) @(posedge dest_clk);
+                `uvm_error("CDC_SB", "Timed out waiting for CDC transfer")
+            end
+
+            begin
+                // Wait for actual data on destination side
+                output_fifo.get(actual);
+            end
+        join_any
+        disable fork;
+    endtask
+endclass</code></pre>
+
+<h2>13.6 Protocol Timing: Setup, Hold, and Verification</h2>
+
+<h3>APB Protocol Timing</h3>
+
+<p>The APB interface (<code>tb/interfaces/apb_if.sv</code>) includes protocol assertions
+that verify timing requirements:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 520 280" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Clock -->
+    <text x="10" y="24" fill="#656d76">clk:</text>
+    <polyline points="80,28 80,14 100,14 100,28 120,28 120,14 140,14 140,28 160,28 160,14 180,14 180,28 200,28 200,14 220,14 220,28 240,28 240,14 260,14 260,28 280,28" fill="none" stroke="#d0d7de" stroke-width="1.5"/>
+    <!-- psel -->
+    <text x="10" y="60" fill="#656d76">psel:</text>
+    <polyline points="80,64 100,64 100,48 220,48 220,64 280,64" fill="none" stroke="#0969da" stroke-width="1.5"/>
+    <text x="130" y="44" fill="#0969da" font-size="9" text-anchor="middle">SETUP</text>
+    <text x="180" y="44" fill="#0969da" font-size="9" text-anchor="middle">ACCESS</text>
+    <!-- penable -->
+    <text x="10" y="96" fill="#656d76">penable:</text>
+    <polyline points="80,100 120,100 120,84 220,84 220,100 280,100" fill="none" stroke="#0969da" stroke-width="1.5"/>
+    <line x1="100" y1="106" x2="120" y2="106" stroke="#8b949e" stroke-width="1"/>
+    <text x="110" y="118" fill="#656d76" text-anchor="middle" font-size="9">1 cycle</text>
+    <!-- paddr -->
+    <text x="10" y="140" fill="#656d76">paddr:</text>
+    <rect x="94" y="128" width="130" height="18" rx="3" fill="rgba(56,193,114,0.1)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="159" y="141" fill="#3ac16e" text-anchor="middle" font-size="10">ADDR_VALID</text>
+    <!-- pwdata -->
+    <text x="10" y="164" fill="#656d76">pwdata:</text>
+    <rect x="94" y="152" width="130" height="18" rx="3" fill="rgba(56,193,114,0.1)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="159" y="165" fill="#3ac16e" text-anchor="middle" font-size="10">DATA_VALID</text>
+    <!-- pwrite -->
+    <text x="10" y="188" fill="#656d76">pwrite:</text>
+    <rect x="94" y="176" width="130" height="18" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+    <text x="159" y="189" fill="#0969da" text-anchor="middle" font-size="10">HIGH</text>
+    <!-- pready -->
+    <text x="10" y="216" fill="#656d76">pready:</text>
+    <polyline points="80,220 180,220 180,204 220,204 220,220 280,220" fill="none" stroke="#f0883e" stroke-width="1.5"/>
+    <line x1="220" y1="220" x2="220" y2="240" stroke="#f0883e" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="220" y="254" fill="#f0883e" text-anchor="middle" font-size="10" font-weight="600">Transfer complete</text>
+  </svg>
+  <div class="diagram-caption">APB write transaction timing diagram</div>
+</div>
+
+<p>The assertions in <code>apb_if.sv</code> check:</p>
+
+<ol>
+  <li><code>penable</code> rises exactly one cycle after <code>psel</code> (setup-to-access transition).</li>
+  <li><code>paddr</code>, <code>pwrite</code>, and <code>pwdata</code> remain stable during the transfer.</li>
+  <li><code>psel</code> stays asserted until <code>pready</code> completes the transfer.</li>
+  <li><code>penable</code> deasserts after transfer completion.</li>
+</ol>
+
+<h3>Verifying Setup and Hold in a Monitor</h3>
+
+<pre><code>// Check that data was stable for at least 1 setup cycle before ready
+property p_data_setup;
+    @(posedge clk) disable iff (!rst_n)
+    (valid &amp;&amp; ready) |-&gt; $stable(data);
+endproperty
+a_data_setup: assert property (p_data_setup)
+    else $error("Data not stable at handshake");
+
+// Check that data remains stable for 1 hold cycle after ready drops
+property p_data_hold;
+    @(posedge clk) disable iff (!rst_n)
+    $fell(ready) |=&gt; $stable(data);
+endproperty</code></pre>
+
+<h2>13.7 Reset Synchronization Patterns</h2>
+
+<h3>The Reset Problem</h3>
+
+<p>During reset, interface signals must be driven to known values. But when does
+the testbench check that reset is active &mdash; before or after the clock edge?</p>
+
+<h3>Pattern: Reset-Aware Clocking</h3>
+
+<pre><code>// In the driver
+virtual task run_phase(uvm_phase phase);
+    forever begin
+        // Wait for reset to deassert (synchronized to clock)
+        while (!vif.rst_n) @(posedge vif.clk);
+
+        // Now safe to use clocking block
+        fork
+            drive_traffic();
+            @(negedge vif.rst_n);  // Reset detector
+        join_any
+        disable fork;
+
+        // Reset interface during reset
+        reset_signals();
+    end
+endtask
+
+virtual task reset_signals();
+    // Do NOT use clocking block during reset -- the clock might not be running
+    vif.in_valid &lt;= 1'b0;
+    vif.in_data  &lt;= 8'h0;
+endtask</code></pre>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall: Using Clocking Blocks During Reset</div>
+  <div class="pitfall-content">
+    <p>If the clock stops during reset (some designs gate the clock), <code>@(vif.drv_cb)</code>
+    will block forever because the clocking block event never fires. Always use
+    direct signal assignments (not clocking block) for reset-time signal
+    initialization.</p>
+  </div>
+</div>
+
+<h3>Reset Assertion Checking</h3>
+
+<p>The <code>pkt_router_if.sv</code> includes a reset assertion:</p>
+
+<pre><code>property p_reset_out_valid;
+    @(posedge clk)
+    (!rst_n) |-&gt; (out_valid == '0);
+endproperty
+a_reset_out_valid: assert property (p_reset_out_valid)
+    else $warning("[pkt_router_if] out_valid non-zero during reset");</code></pre>
+
+<p>This checks that the DUT properly deasserts <code>out_valid</code> during reset. Notice
+the use of <code>|-&gt;</code> (same-cycle implication) rather than <code>|=&gt;</code> (next-cycle).</p>
+
+<h2>13.8 ASCII Timing Diagrams</h2>
+
+<h3>Valid/Ready Handshake (Normal Transfer)</h3>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 520 200" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Clock -->
+    <text x="10" y="20" fill="#656d76">clk:</text>
+    <polyline points="80,24 80,10 100,10 100,24 120,24 120,10 140,10 140,24 160,24 160,10 180,10 180,24 200,24 200,10 220,10 220,24 240,24 240,10 260,10 260,24 280,24 280,10 300,10 300,24 320,24 320,10 340,10 340,24 360,24" fill="none" stroke="#d0d7de" stroke-width="1.5"/>
+    <!-- valid -->
+    <text x="10" y="54" fill="#656d76">valid:</text>
+    <polyline points="80,58 100,58 100,42 260,42 260,58 360,58" fill="none" stroke="#3ac16e" stroke-width="1.5"/>
+    <!-- ready -->
+    <text x="10" y="88" fill="#656d76">ready:</text>
+    <polyline points="80,92 140,92 140,76 240,76 240,92 360,92" fill="none" stroke="#0969da" stroke-width="1.5"/>
+    <!-- Handshake indicators -->
+    <line x1="140" y1="76" x2="140" y2="110" stroke="#0969da" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="140" y="124" fill="#0969da" text-anchor="middle" font-size="9">Handshake</text>
+    <text x="140" y="136" fill="#656d76" text-anchor="middle" font-size="9">(data accepted)</text>
+    <line x1="240" y1="76" x2="240" y2="110" stroke="#0969da" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="240" y="124" fill="#0969da" text-anchor="middle" font-size="9">Last beat</text>
+    <!-- data -->
+    <text x="10" y="166" fill="#656d76">data:</text>
+    <rect x="100" y="152" width="36" height="20" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+    <text x="118" y="166" fill="#1f2328" text-anchor="middle" font-size="10">D0</text>
+    <rect x="140" y="152" width="36" height="20" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+    <text x="158" y="166" fill="#1f2328" text-anchor="middle" font-size="10">D1</text>
+    <rect x="180" y="152" width="36" height="20" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+    <text x="198" y="166" fill="#1f2328" text-anchor="middle" font-size="10">D2</text>
+    <rect x="220" y="152" width="36" height="20" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+    <text x="238" y="166" fill="#1f2328" text-anchor="middle" font-size="10">D3</text>
+    <text x="200" y="190" fill="#656d76" text-anchor="middle" font-size="9">Accepted when both valid AND ready are high</text>
+  </svg>
+  <div class="diagram-caption">Valid/ready handshake with continuous transfer</div>
+</div>
+
+<h3>Valid/Ready with Backpressure</h3>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 520 200" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Clock -->
+    <text x="10" y="20" fill="#656d76">clk:</text>
+    <polyline points="70,24 70,10 90,10 90,24 110,24 110,10 130,10 130,24 150,24 150,10 170,10 170,24 190,24 190,10 210,10 210,24 230,24 230,10 250,10 250,24 270,24 270,10 290,10 290,24 310,24 310,10 330,10 330,24 350,24 350,10 370,10 370,24 390,24" fill="none" stroke="#d0d7de" stroke-width="1.5"/>
+    <!-- valid -->
+    <text x="10" y="52" fill="#656d76">valid:</text>
+    <polyline points="70,56 90,56 90,40 350,40 350,56 390,56" fill="none" stroke="#3ac16e" stroke-width="1.5"/>
+    <!-- ready with gaps -->
+    <text x="10" y="84" fill="#656d76">ready:</text>
+    <polyline points="70,88 130,88 130,72 170,72 170,88 210,88 210,72 250,72 250,88 290,88 290,72 340,72 340,88 390,88" fill="none" stroke="#0969da" stroke-width="1.5"/>
+    <!-- Accept markers -->
+    <line x1="130" y1="72" x2="130" y2="100" stroke="#0969da" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="130" y="114" fill="#0969da" text-anchor="middle" font-size="9">Accept D0</text>
+    <line x1="210" y1="72" x2="210" y2="100" stroke="#0969da" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="210" y="114" fill="#0969da" text-anchor="middle" font-size="9">Accept D1</text>
+    <line x1="290" y1="72" x2="290" y2="100" stroke="#0969da" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="290" y="114" fill="#0969da" text-anchor="middle" font-size="9">Accept D2</text>
+    <!-- data -->
+    <text x="10" y="148" fill="#656d76">data:</text>
+    <rect x="84" y="134" width="80" height="20" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+    <text x="124" y="148" fill="#1f2328" text-anchor="middle" font-size="10">D0 (held)</text>
+    <rect x="168" y="134" width="80" height="20" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+    <text x="208" y="148" fill="#1f2328" text-anchor="middle" font-size="10">D1 (held)</text>
+    <rect x="252" y="134" width="80" height="20" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+    <text x="292" y="148" fill="#1f2328" text-anchor="middle" font-size="10">D2 (held)</text>
+    <text x="200" y="180" fill="#f0883e" text-anchor="middle" font-size="10">(backpressure: data held while ready is low)</text>
+  </svg>
+  <div class="diagram-caption">Valid/ready handshake with backpressure (ready deasserted)</div>
+</div>
+
+<h3>APB Transaction Timing</h3>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 480 250" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <text x="10" y="20" fill="#656d76">clk:</text>
+    <polyline points="80,24 80,10 100,10 100,24 120,24 120,10 140,10 140,24 160,24 160,10 180,10 180,24 200,24 200,10 220,10 220,24 240,24 240,10 260,10 260,24" fill="none" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="10" y="52" fill="#656d76">psel:</text>
+    <polyline points="80,56 100,56 100,40 220,40 220,56 260,56" fill="none" stroke="#0969da" stroke-width="1.5"/>
+    <text x="130" y="36" fill="#0969da" font-size="9">SETUP</text>
+    <text x="180" y="36" fill="#0969da" font-size="9">ACCESS</text>
+    <text x="10" y="82" fill="#656d76">penable:</text>
+    <polyline points="80,86 120,86 120,70 220,70 220,86 260,86" fill="none" stroke="#0969da" stroke-width="1.5"/>
+    <text x="10" y="112" fill="#656d76">paddr:</text>
+    <rect x="94" y="100" width="130" height="18" rx="3" fill="rgba(56,193,114,0.1)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="159" y="113" fill="#3ac16e" text-anchor="middle" font-size="10">VALID_ADDR</text>
+    <text x="10" y="140" fill="#656d76">pwdata:</text>
+    <rect x="94" y="128" width="130" height="18" rx="3" fill="rgba(56,193,114,0.1)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="159" y="141" fill="#3ac16e" text-anchor="middle" font-size="10">VALID_DATA</text>
+    <text x="10" y="170" fill="#656d76">pready:</text>
+    <polyline points="80,174 180,174 180,158 220,158 220,174 260,174" fill="none" stroke="#f0883e" stroke-width="1.5"/>
+    <line x1="220" y1="174" x2="220" y2="192" stroke="#f0883e" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="220" y="204" fill="#f0883e" text-anchor="middle" font-size="9">Transfer done</text>
+    <text x="10" y="232" fill="#656d76">prdata:</text>
+    <rect x="170" y="218" width="80" height="18" rx="3" fill="rgba(56,193,114,0.1)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="210" y="231" fill="#3ac16e" text-anchor="middle" font-size="10">VALID</text>
+    <text x="210" y="248" fill="#656d76" text-anchor="middle" font-size="8">Available when pready=1</text>
+  </svg>
+  <div class="diagram-caption">APB protocol timing: setup and access phases</div>
+</div>
+
+<h2>13.9 Predict: Test Your Understanding</h2>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: Race conditions without clocking blocks</div>
+  <div class="predict-content">
+    <p>What race condition can occur without clocking blocks? Consider a testbench that uses <code>@(posedge clk)</code> and blocking assignments to drive and sample signals.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Without clocking blocks, the testbench and DUT code compete for execution order
+        within the same simulation time step. Specifically:</p>
+        <ol>
+          <li><strong>Driver race:</strong> If the driver does <code>@(posedge clk); data = 8'hAB;</code>, the
+            assignment happens in the Active region &mdash; the same region where the DUT's
+            combinational logic evaluates. The DUT might see either the old or new value
+            of <code>data</code>, depending on which <code>always</code> block the simulator evaluates first.</li>
+          <li><strong>Monitor race:</strong> If the monitor does <code>@(posedge clk); sampled = data;</code>,
+            it might sample <code>data</code> before or after the DUT's <code>always_ff</code> has updated it,
+            getting either the value from the current cycle or the previous cycle.</li>
+          <li><strong>Self-triggering:</strong> The driver's assignment at <code>posedge clk</code> might cause
+            combinational signals to change, which could trigger other <code>always @*</code>
+            blocks in the same time step, creating cascading evaluation order issues.</li>
+        </ol>
+        <p>Clocking blocks eliminate all three races:</p>
+        <ul>
+          <li>Output skew (<code>#1ns</code>) pushes driver activity after DUT evaluation.</li>
+          <li>Input skew (<code>#1step</code>) samples before any evaluation begins.</li>
+          <li>The separation guarantees a clean, deterministic boundary between testbench and DUT.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>13.10 Exercise 1: Add a Clocking Block to an Existing Interface</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: APB Slave Driver Clocking Block</div>
+  <div class="exercise-content">
+    <p><strong>Goal:</strong> The APB interface already has clocking blocks. Your task is to add a
+    <strong>slave driver</strong> clocking block for a scenario where the testbench acts as an APB
+    slave (e.g., testing an APB master DUT).</p>
+
+    <p><strong>Requirements:</strong></p>
+    <ol>
+      <li>Create a <code>slv_drv_cb</code> clocking block.</li>
+      <li>The slave drives: <code>prdata</code>, <code>pready</code>, <code>pslverr</code>.</li>
+      <li>The slave samples: <code>paddr</code>, <code>pwrite</code>, <code>psel</code>, <code>penable</code>, <code>pwdata</code>, <code>pstrb</code>.</li>
+      <li>Use <code>#1step</code> input skew and <code>#1ns</code> output skew.</li>
+      <li>Add a corresponding <code>slave_driver</code> modport.</li>
+    </ol>
+
+    <p><strong>Starter code:</strong></p>
+
+<pre><code>// Add this inside the apb_if interface
+
+clocking slv_drv_cb @(posedge clk);
+    default input #1step output #1ns;
+    // TODO: Define inputs and outputs for slave perspective
+endclocking
+
+modport slave_driver (
+    // TODO: Reference the clocking block and clock/reset
+);</code></pre>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>// Slave driver clocking block
+clocking slv_drv_cb @(posedge clk);
+    default input #1step output #1ns;
+
+    // Slave samples these from the master
+    input  paddr;
+    input  pwrite;
+    input  psel;
+    input  penable;
+    input  pwdata;
+    input  pstrb;
+    input  pprot;
+
+    // Slave drives these back to the master
+    output prdata;
+    output pready;
+    output pslverr;
+endclocking
+
+// Slave driver modport
+modport slave_driver (
+    clocking slv_drv_cb,
+    input    clk,
+    input    rst_n
+);</code></pre>
+
+        <p>A slave driver using this modport would look like:</p>
+
+<pre><code>class apb_slave_driver extends uvm_driver #(apb_slave_item);
+    virtual apb_if.slave_driver vif;
+
+    virtual task run_phase(uvm_phase phase);
+        forever begin
+            @(vif.slv_drv_cb);
+
+            if (vif.slv_drv_cb.psel &amp;&amp; vif.slv_drv_cb.penable) begin
+                // Respond to the APB transfer
+                if (!vif.slv_drv_cb.pwrite) begin
+                    // Read -- provide data
+                    vif.slv_drv_cb.prdata &lt;= read_mem(vif.slv_drv_cb.paddr);
+                end
+                vif.slv_drv_cb.pready  &lt;= 1'b1;
+                vif.slv_drv_cb.pslverr &lt;= 1'b0;
+            end else begin
+                vif.slv_drv_cb.pready &lt;= 1'b0;
+            end
+        end
+    endtask
+endclass</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>13.11 Exercise 2: Verify Setup/Hold Timing in a Monitor</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Data Stability Assertion</div>
+  <div class="exercise-content">
+    <p><strong>Goal:</strong> Add timing verification to the packet monitor. Specifically, verify
+    that when a valid/ready handshake completes, the data was stable for at least
+    one cycle before the handshake.</p>
+
+    <p><strong>Requirements:</strong></p>
+    <ol>
+      <li>Add a SystemVerilog assertion to <code>pkt_router_if.sv</code> that checks data stability during a handshake.</li>
+      <li>The assertion should fire only when both <code>in_valid</code> and <code>in_ready</code> are high.</li>
+      <li>It should check that <code>in_data</code> was the same value as the previous cycle.</li>
+    </ol>
+
+    <p><strong>Starter code:</strong></p>
+
+<pre><code>// Add inside pkt_router_if, within the generate block for each channel
+
+property p_in_data_setup_check;
+    @(posedge clk) disable iff (!rst_n)
+    // TODO: When valid and ready are both high,
+    //       data should equal $past(data)
+endproperty</code></pre>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>generate
+    for (genvar ch = 0; ch &lt; NUM_CHANNELS; ch++) begin : gen_setup_check
+        // Data must be stable (same as previous cycle) when handshake occurs
+        // This checks that the driver held data stable while waiting for ready
+        property p_in_data_setup;
+            @(posedge clk) disable iff (!rst_n)
+            (in_valid[ch] &amp;&amp; in_ready[ch] &amp;&amp; $past(in_valid[ch]) &amp;&amp; !$past(in_ready[ch]))
+            |-&gt; (in_data[ch] == $past(in_data[ch]));
+        endproperty
+        a_in_data_setup: assert property (p_in_data_setup)
+            else $error("[pkt_router_if] in_data[%0d] changed while waiting for ready", ch);
+    end
+endgenerate</code></pre>
+        <p>The condition <code>$past(in_valid[ch]) &amp;&amp; !$past(in_ready[ch])</code> ensures we only
+        check stability when the driver was actively waiting (valid was high, ready was
+        low in the previous cycle). If this is the first cycle of valid, there is no
+        stability requirement.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>13.12 Debugging Scenario 1: &ldquo;Driver Data Appears One Cycle Late&rdquo;</h2>
+
+<p><strong>Symptoms:</strong></p>
+<ul>
+  <li>The DUT never captures the first byte of a packet.</li>
+  <li>The monitor sees data shifted by one cycle compared to expectations.</li>
+  <li>Waveform shows data changing on the <strong>same edge</strong> as valid.</li>
+</ul>
+
+<p><strong>Root Cause Analysis:</strong></p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 500 200" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Expected behavior -->
+    <text x="10" y="16" fill="#3ac16e" font-weight="700">Expected behavior:</text>
+    <text x="10" y="38" fill="#656d76">valid:</text>
+    <polyline points="70,42 90,42 90,28 170,28 170,42 220,42" fill="none" stroke="#3ac16e" stroke-width="1.5"/>
+    <text x="10" y="62" fill="#656d76">data:</text>
+    <rect x="84" y="48" width="38" height="18" rx="3" fill="rgba(56,193,114,0.1)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="103" y="61" fill="#3ac16e" text-anchor="middle" font-size="10">D0</text>
+    <rect x="124" y="48" width="38" height="18" rx="3" fill="rgba(56,193,114,0.1)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="143" y="61" fill="#3ac16e" text-anchor="middle" font-size="10">D1</text>
+    <text x="180" y="62" fill="#3ac16e" font-size="9">DUT captures both</text>
+    <!-- Separator -->
+    <line x1="10" y1="80" x2="480" y2="80" stroke="#d0d7de" stroke-width="1" stroke-dasharray="4,3"/>
+    <!-- Actual behavior -->
+    <text x="10" y="100" fill="#cf222e" font-weight="700">Actual behavior (one cycle late):</text>
+    <text x="10" y="122" fill="#656d76">valid:</text>
+    <polyline points="70,126 90,126 90,112 170,112 170,126 220,126" fill="none" stroke="#cf222e" stroke-width="1.5"/>
+    <text x="10" y="148" fill="#656d76">data:</text>
+    <rect x="124" y="134" width="38" height="18" rx="3" fill="#ffebe9" stroke="#cf222e" stroke-width="1"/>
+    <text x="143" y="147" fill="#cf222e" text-anchor="middle" font-size="10">D0</text>
+    <rect x="164" y="134" width="38" height="18" rx="3" fill="#ffebe9" stroke="#cf222e" stroke-width="1"/>
+    <text x="183" y="147" fill="#cf222e" text-anchor="middle" font-size="10">D1</text>
+    <text x="220" y="148" fill="#cf222e" font-size="9">DUT misses D0!</text>
+  </svg>
+  <div class="diagram-caption">Expected vs. actual timing when data is one cycle late</div>
+</div>
+
+<p><strong>Cause 1: Missing initial <code>@(vif.drv_cb)</code> synchronization</strong></p>
+
+<pre><code>// WRONG -- drives data before syncing to clock
+vif.drv_cb.valid &lt;= 1'b1;
+vif.drv_cb.data  &lt;= pkt.src_addr;
+@(vif.drv_cb);  // Sync happens AFTER the drive
+
+// RIGHT -- sync first, then drive
+@(vif.drv_cb);
+vif.drv_cb.valid &lt;= 1'b1;
+vif.drv_cb.data  &lt;= pkt.src_addr;</code></pre>
+
+<p><strong>Cause 2: Extra clock edge in the driving sequence</strong></p>
+
+<pre><code>// WRONG -- unnecessary extra @(vif.drv_cb) between setup and first data
+@(vif.drv_cb);
+vif.drv_cb.valid &lt;= 1'b1;
+@(vif.drv_cb);           // &lt;-- Extra edge! Data appears one cycle after valid
+vif.drv_cb.data  &lt;= pkt.src_addr;</code></pre>
+
+<p><strong>Cause 3: Output skew too large</strong></p>
+
+<p>If your output skew is close to the clock period, the driven value might not
+settle before the next DUT clock edge:</p>
+
+<pre><code>// DANGEROUS -- if clock period is 10ns, this drives 8ns after the edge
+// leaving only 2ns for setup in the DUT
+clocking drv_cb @(posedge clk);
+    default input #1step output #8ns;  // Too much skew!
+endclocking</code></pre>
+
+<p><strong>Fix:</strong> Use a small output skew (1-2ns) relative to the clock period.</p>
+
+<h2>13.13 Debugging Scenario 2: &ldquo;Monitor Samples Stale Data&rdquo;</h2>
+
+<p><strong>Symptoms:</strong></p>
+<ul>
+  <li>Monitor reports <code>data = 0x00</code> when waveform shows <code>0xAB</code>.</li>
+  <li>Data appears correct if you add a 1ns delay before sampling.</li>
+  <li>The problem is intermittent and seed-dependent.</li>
+</ul>
+
+<p><strong>Root Cause:</strong> The monitor is not using a clocking block, or is using <code>#0</code>
+input skew, causing it to sample data in the Active region before the DUT's
+<code>always_ff</code> has executed.</p>
+
+<pre><code>// WRONG -- direct access, races with DUT
+@(posedge clk);
+sampled_data = vif.data;  // May get old value!
+
+// RIGHT -- clocking block with #1step
+@(vif.mon_cb);
+sampled_data = vif.mon_cb.data;  // Always gets stable value from before edge</code></pre>
+
+<p><strong>Debug technique:</strong> Add <code>$display</code> calls to print the value at different
+simulation regions:</p>
+
+<pre><code>always @(posedge clk) begin
+    $display("[Active]  t=%0t data=%0h", $time, data);
+end
+
+always @(vif.mon_cb) begin
+    $display("[MonCB]   t=%0t data=%0h", $time, vif.mon_cb.data);
+end</code></pre>
+
+<p>If the values differ, you have a race condition. The clocking block value is
+the correct one to use.</p>
+
+<h2>13.14 Common Misunderstandings</h2>
+
+<h3>1. &ldquo;Clocking block default skew applies to all signals&rdquo;</h3>
+
+<p>Yes, but you can override it per-signal:</p>
+
+<pre><code>clocking drv_cb @(posedge clk);
+    default input #1step output #1ns;
+    output #2ns slow_signal;   // This signal gets 2ns skew instead of 1ns
+    input  #0   fast_signal;   // This signal is sampled at #0, not #1step
+endclocking</code></pre>
+
+<h3>2. &ldquo;Input <code>#1step</code> and input <code>#0</code> are the same&rdquo;</h3>
+
+<p>No. <code>#1step</code> samples in the <strong>Preponed</strong> region (before any evaluation).
+<code>#0</code> samples in the <strong>Observed</strong> region (after NBA assignments but before
+Reactive). In most cases they give the same result, but <code>#1step</code> is strictly
+safer because it is guaranteed to see the fully settled value from the
+previous time step.</p>
+
+<h3>3. &ldquo;I need separate clocking blocks for each signal&rdquo;</h3>
+
+<p>No. One clocking block can contain many signals. You need separate clocking
+blocks when:</p>
+<ul>
+  <li>Different signals use different clocks (mandatory &mdash; one clock per CB).</li>
+  <li>Different users need different skews (e.g., driver vs. monitor).</li>
+  <li>Different modports need different direction specifications.</li>
+</ul>
+
+<h3>4. &ldquo;Modports prevent all incorrect accesses&rdquo;</h3>
+
+<p>Modports enforce direction at <strong>compile time</strong> within their scope, but they
+do not prevent direct access to the interface signals if someone uses the
+unmodported interface handle. Always use modported handles in your testbench
+components for maximum safety.</p>
+
+<h3>5. &ldquo;Clocking blocks work during reset&rdquo;</h3>
+
+<p>If the clock is gated (not running) during reset, clocking block events
+(<code>@(vif.drv_cb)</code>) will block forever. During reset, use direct assignments
+without clocking blocks:</p>
+
+<pre><code>// During reset -- direct assignment (no clocking block)
+vif.in_valid &lt;= 1'b0;
+
+// After reset -- clocking block
+@(vif.drv_cb);
+vif.drv_cb.in_valid &lt;= 1'b1;</code></pre>
+
+<h2>13.15 Checkpoint Quiz</h2>
+
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> What simulation region does <code>#1step</code> input skew sample in? Why is this important?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>The <strong>Preponed</strong> region, which is the very first region in a time step,
+        before any Active, Inactive, or NBA evaluation. This is important because it
+        guarantees the sampled value is the fully settled result from the previous time
+        step, with no possibility of race conditions from same-step evaluations.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> You have a 10ns clock period. What is a reasonable output skew for your driver clocking block? What happens if the output skew is 9ns?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>1-2ns is reasonable. With 9ns output skew, the signal is driven only
+        1ns before the next clock edge, leaving almost no setup time for the DUT's
+        flip-flops. This could cause setup violations or metastability in gate-level simulation.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> A monitor uses <code>@(posedge clk)</code> and <code>vif.data</code> (no clocking block). Under what circumstances will it sample the wrong value?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>It will sample the wrong value when the DUT's <code>always_ff</code> block
+        executes <strong>after</strong> the monitor's <code>always @(posedge clk)</code> block. Since both
+        trigger at the same simulation time, the execution order is simulator-dependent
+        and can vary between runs (especially with different seeds or optimization levels).
+        The monitor might see the old value (before the FF update) or the new value (after), non-deterministically.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> Can a single clocking block reference signals from two different clocks? Why or why not?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>No. A clocking block's event is tied to a single clock expression
+        (<code>@(posedge clk)</code>). All signals in that clocking block are sampled/driven
+        relative to that clock. For signals in different clock domains, you need
+        separate clocking blocks.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> Your design has a 100MHz data clock and a 25MHz APB clock. How many clocking blocks do you need at minimum? Where would they be defined?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>At minimum, two: one for the data clock domain and one for the APB
+        clock domain. They would typically be defined in separate interfaces
+        (<code>pkt_data_if</code> and <code>apb_if</code>) or in a combined interface with two clocking
+        blocks referencing different clock signals.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q6.</strong> What assertion would you write to verify that the APB <code>psel</code> signal is stable during the access phase?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+<pre><code>property p_psel_stable_access;
+    @(posedge clk) disable iff (!rst_n)
+    (psel &amp;&amp; penable &amp;&amp; !pready) |=&gt; psel;
+endproperty</code></pre>
+        <p>This checks that once in the access phase (<code>psel &amp;&amp; penable</code>), <code>psel</code> stays
+        high until <code>pready</code> completes the transfer.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q7.</strong> Why should you NOT use clocking block assignments during reset?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>If the clock is gated during reset, <code>@(vif.drv_cb)</code> blocks forever
+        because the clocking block event never fires. Even if the clock runs during
+        reset, clocking block skew might place the drive at an unexpected time relative
+        to the reset assertion. Direct signal assignments (<code>vif.signal &lt;= value</code>)
+        execute immediately and do not depend on the clock.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q8.</strong> The driver uses <code>vif.drv_cb.data &lt;= value</code> while the DUT reads <code>data</code> on <code>posedge clk</code>. The output skew is <code>#1ns</code> and the clock period is <code>10ns</code>. At what simulation time (relative to the clock edge) does the DUT actually see the new value?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>The DUT sees the new value at <code>clock_edge + 1ns</code> (when the output skew
+        drives it). However, the DUT's flip-flop captures this value at the <strong>next</strong>
+        clock edge (<code>clock_edge + 10ns</code>). So functionally, the DUT operates on the
+        new value starting from the next cycle, which is the intended behavior.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>13.16 What's Next</h2>
+
+<p>You now have a solid grasp of timing, synchronization, and the clocking
+constructs that prevent race conditions. The next lesson covers <strong>advanced UVM
+topics</strong> including constrained-random strategies, sequence composition,
+performance optimization, and scaling your environment to handle complex,
+real-world verification challenges.</p>
+
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-12" onclick="UVMTutorial.navigateToLesson(12);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn" href="#lesson-14" onclick="UVMTutorial.navigateToLesson(14);return false">Next &rarr;</a>
+</div>

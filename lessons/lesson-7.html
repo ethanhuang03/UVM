@@ -1,0 +1,990 @@
+<!-- Lesson 7 content -->
+<h1>Lesson 7: TLM Communication &mdash; Connecting Components Without Hard-Wiring</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 45-60 minutes</span>
+  <span><strong>Prerequisites:</strong> Lessons 1-6 (Sequences, Drivers, Monitors, Agents)</span>
+</div>
+
+<blockquote>
+  <p><strong>Where we are:</strong> You understand sequences, drivers, monitors, and agents.
+  Now we tackle the question: <em>how do all these components talk to each other?</em>
+  The answer is UVM&rsquo;s Transaction-Level Modeling (TLM) infrastructure &mdash; a
+  principled way to connect producers and consumers that keeps your testbench
+  modular and reusable.</p>
+</blockquote>
+
+<!-- Section 7.1 -->
+<h2>7.1 Why TLM? The Case for Decoupling</h2>
+
+<p>Imagine hard-wiring your monitor directly to your scoreboard:</p>
+
+<pre><code>// BAD -- tight coupling
+class pkt_monitor extends uvm_monitor;
+  pkt_scoreboard sb_handle;   // Direct handle to scoreboard
+
+  task run_phase(uvm_phase phase);
+    // ...
+    sb_handle.check_packet(observed_pkt);  // Direct function call
+  endtask
+endclass</code></pre>
+
+<p>This works, but it creates problems:</p>
+<ul>
+  <li>The monitor now <strong>depends</strong> on the scoreboard&rsquo;s class definition</li>
+  <li>You cannot add a second subscriber (coverage collector) without modifying the monitor</li>
+  <li>You cannot reuse the monitor in a different environment</li>
+  <li>Unit testing the monitor requires instantiating a scoreboard</li>
+</ul>
+
+<p>TLM solves all of these problems by inserting an <strong>abstract interface</strong> between
+components. The monitor publishes transactions; any number of subscribers can
+listen. Neither side knows about the other.</p>
+
+<div class="diagram-container">
+  <img src="images/tlm-connections.svg" alt="TLM connection topology showing one-to-many broadcast">
+  <div class="diagram-caption">Before (hard-wired) vs After (TLM): one publisher, many subscribers</div>
+</div>
+
+<!-- Section 7.2 -->
+<h2>7.2 TLM Ports, Exports, and Imps: The Type Hierarchy</h2>
+
+<p>UVM TLM has three key concepts. Think of them as connectors on the back of
+audio equipment:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 580 80" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow7a" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <rect x="10" y="10" width="120" height="50" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="70" y="32" fill="#1f2328" text-anchor="middle" font-weight="600">Producer</text>
+    <text x="70" y="48" fill="#656d76" text-anchor="middle" font-size="10">(initiator)</text>
+    <line x1="130" y1="35" x2="218" y2="35" stroke="#0969da" stroke-width="2" marker-end="url(#arrow7a)"/>
+    <text x="174" y="28" fill="#0969da" text-anchor="middle" font-size="10" font-weight="600">port</text>
+    <rect x="222" y="10" width="120" height="50" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="282" y="32" fill="#1f2328" text-anchor="middle" font-weight="600">Passthrough</text>
+    <text x="282" y="48" fill="#656d76" text-anchor="middle" font-size="10">(export)</text>
+    <line x1="342" y1="35" x2="430" y2="35" stroke="#0969da" stroke-width="2" marker-end="url(#arrow7a)"/>
+    <text x="386" y="28" fill="#0969da" text-anchor="middle" font-size="10" font-weight="600">export</text>
+    <rect x="434" y="10" width="120" height="50" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="494" y="32" fill="#1f2328" text-anchor="middle" font-weight="600">Consumer</text>
+    <text x="494" y="48" fill="#656d76" text-anchor="middle" font-size="10">(imp)</text>
+  </svg>
+</div>
+
+<h3>Port (initiator side)</h3>
+
+<p>A <strong>port</strong> is where a component <em>initiates</em> a transaction. The component that
+has the port calls methods on it (like <code>put()</code>, <code>get()</code>, <code>write()</code>).</p>
+
+<pre><code>uvm_blocking_put_port #(pkt_seq_item) put_port;</code></pre>
+
+<h3>Export (passthrough)</h3>
+
+<p>An <strong>export</strong> is a forwarding connector. It says &ldquo;I will pass this connection
+through to someone who actually implements it.&rdquo; Agents and environments use
+exports to expose internal connections to the outside.</p>
+
+<pre><code>uvm_blocking_put_export #(pkt_seq_item) put_export;</code></pre>
+
+<h3>Imp (implementation)</h3>
+
+<p>An <strong>imp</strong> is where the transaction is actually <em>consumed</em>. The component with
+an imp must implement the corresponding method (e.g., <code>write()</code>, <code>put()</code>).</p>
+
+<pre><code>uvm_analysis_imp #(pkt_seq_item, pkt_scoreboard) analysis_imp;
+
+// The scoreboard must implement:
+function void write(pkt_seq_item t);
+  // Process the transaction
+endfunction</code></pre>
+
+<h3>Connection rules</h3>
+
+<p>Connections always flow from <strong>initiator</strong> to <strong>target</strong>:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 460 220" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow7b" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+      <marker id="arrow7bX" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#cf222e"/></marker>
+    </defs>
+    <!-- OK connections -->
+    <text x="20" y="26" fill="#1f2328" font-weight="600">port</text>
+    <line x1="60" y1="22" x2="128" y2="22" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7b)"/>
+    <text x="134" y="26" fill="#1f2328" font-weight="600">export</text>
+    <rect x="200" y="12" width="40" height="20" rx="4" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="220" y="27" fill="#3ac16e" text-anchor="middle" font-size="10" font-weight="700">OK</text>
+
+    <text x="20" y="56" fill="#1f2328" font-weight="600">port</text>
+    <line x1="60" y1="52" x2="128" y2="52" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7b)"/>
+    <text x="134" y="56" fill="#1f2328" font-weight="600">imp</text>
+    <rect x="200" y="42" width="40" height="20" rx="4" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="220" y="57" fill="#3ac16e" text-anchor="middle" font-size="10" font-weight="700">OK</text>
+
+    <text x="20" y="86" fill="#1f2328" font-weight="600">export</text>
+    <line x1="72" y1="82" x2="128" y2="82" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7b)"/>
+    <text x="134" y="86" fill="#1f2328" font-weight="600">export</text>
+    <rect x="200" y="72" width="40" height="20" rx="4" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="220" y="87" fill="#3ac16e" text-anchor="middle" font-size="10" font-weight="700">OK</text>
+    <text x="254" y="87" fill="#656d76" font-size="10">chaining through hierarchy</text>
+
+    <text x="20" y="116" fill="#1f2328" font-weight="600">export</text>
+    <line x1="72" y1="112" x2="128" y2="112" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7b)"/>
+    <text x="134" y="116" fill="#1f2328" font-weight="600">imp</text>
+    <rect x="200" y="102" width="40" height="20" rx="4" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="220" y="117" fill="#3ac16e" text-anchor="middle" font-size="10" font-weight="700">OK</text>
+
+    <!-- NOT OK connections -->
+    <text x="20" y="152" fill="#1f2328" font-weight="600">port</text>
+    <line x1="60" y1="148" x2="128" y2="148" stroke="#cf222e" stroke-width="1.5" marker-end="url(#arrow7bX)"/>
+    <text x="134" y="152" fill="#1f2328" font-weight="600">port</text>
+    <rect x="200" y="138" width="40" height="20" rx="4" fill="rgba(248,81,73,0.2)" stroke="#cf222e" stroke-width="1"/>
+    <text x="220" y="153" fill="#cf222e" text-anchor="middle" font-size="10" font-weight="700">NO</text>
+
+    <text x="20" y="182" fill="#1f2328" font-weight="600">imp</text>
+    <line x1="48" y1="178" x2="128" y2="178" stroke="#cf222e" stroke-width="1.5" marker-end="url(#arrow7bX)"/>
+    <text x="134" y="182" fill="#1f2328" font-weight="600">imp</text>
+    <rect x="200" y="168" width="40" height="20" rx="4" fill="rgba(248,81,73,0.2)" stroke="#cf222e" stroke-width="1"/>
+    <text x="220" y="183" fill="#cf222e" text-anchor="middle" font-size="10" font-weight="700">NO</text>
+
+    <text x="20" y="212" fill="#1f2328" font-weight="600">imp</text>
+    <line x1="48" y1="208" x2="128" y2="208" stroke="#cf222e" stroke-width="1.5" marker-end="url(#arrow7bX)"/>
+    <text x="134" y="212" fill="#1f2328" font-weight="600">port</text>
+    <rect x="200" y="198" width="40" height="20" rx="4" fill="rgba(248,81,73,0.2)" stroke="#cf222e" stroke-width="1"/>
+    <text x="220" y="213" fill="#cf222e" text-anchor="middle" font-size="10" font-weight="700">NO</text>
+    <text x="254" y="213" fill="#656d76" font-size="10">wrong direction</text>
+  </svg>
+</div>
+
+<blockquote>
+  <p><strong>MENTOR NOTE:</strong> Think of it like plumbing: water flows from the faucet (port)
+  through pipes (exports) to the drain (imp). You would never connect two
+  drains together.</p>
+</blockquote>
+
+<!-- Section 7.3 -->
+<h2>7.3 Analysis Ports: Broadcast One-to-Many</h2>
+
+<p>The <strong>analysis port</strong> is the most commonly used TLM mechanism in UVM
+verification. It implements the <strong>observer pattern</strong>: one publisher, many
+subscribers.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 540 140" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow7c" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- Monitor -->
+    <rect x="10" y="50" width="160" height="34" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="90" y="72" fill="#1f2328" text-anchor="middle" font-weight="600">Monitor.ap.write()</text>
+    <!-- Fan-out lines -->
+    <line x1="170" y1="67" x2="240" y2="67" stroke="#0969da" stroke-width="1.5"/>
+    <line x1="240" y1="25" x2="240" y2="115" stroke="#0969da" stroke-width="1.5"/>
+    <!-- Scoreboard -->
+    <line x1="240" y1="25" x2="310" y2="25" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7c)"/>
+    <rect x="314" y="10" width="200" height="30" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="414" y="30" fill="#1f2328" text-anchor="middle">Scoreboard.write()</text>
+    <!-- Coverage -->
+    <line x1="240" y1="67" x2="310" y2="67" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7c)"/>
+    <rect x="314" y="52" width="200" height="30" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="414" y="72" fill="#1f2328" text-anchor="middle">Coverage.write()</text>
+    <!-- Logger -->
+    <line x1="240" y1="115" x2="310" y2="115" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7c)"/>
+    <rect x="314" y="100" width="200" height="30" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="414" y="120" fill="#1f2328" text-anchor="middle">Logger.write()</text>
+  </svg>
+</div>
+
+<p>Key properties:</p>
+<ul>
+  <li><strong>Unbounded fan-out:</strong> Connect zero, one, or many subscribers</li>
+  <li><strong>Non-blocking:</strong> <code>write()</code> is a function, not a task &mdash; it returns immediately</li>
+  <li><strong>Broadcast:</strong> Every subscriber receives every transaction</li>
+  <li><strong>No backpressure:</strong> The publisher does not wait for subscribers</li>
+</ul>
+
+<h3>Declaring and using analysis ports</h3>
+
+<p><strong>Publisher side (monitor):</strong></p>
+
+<pre><code>class pkt_monitor extends uvm_monitor;
+  uvm_analysis_port #(pkt_seq_item) ap;
+
+  function void build_phase(uvm_phase phase);
+    ap = new("ap", this);
+  endfunction
+
+  task run_phase(uvm_phase phase);
+    // ... collect packet ...
+    ap.write(observed_pkt);    // Broadcast to all subscribers
+  endtask
+endclass</code></pre>
+
+<p><strong>Subscriber side (scoreboard):</strong></p>
+
+<pre><code>class pkt_scoreboard extends uvm_component;
+  uvm_analysis_imp #(pkt_seq_item, pkt_scoreboard) analysis_imp;
+
+  function void build_phase(uvm_phase phase);
+    analysis_imp = new("analysis_imp", this);
+  endfunction
+
+  // This function is called automatically when the monitor writes
+  function void write(pkt_seq_item t);
+    `uvm_info("SB", {"Received: ", t.convert2string()}, UVM_HIGH)
+    // ... check packet ...
+  endfunction
+endclass</code></pre>
+
+<p><strong>Connection (in the environment):</strong></p>
+
+<pre><code>function void connect_phase(uvm_phase phase);
+  m_monitor.ap.connect(m_scoreboard.analysis_imp);
+endfunction</code></pre>
+
+<!-- Section 7.4 -->
+<h2>7.4 Analysis FIFOs: Buffered Communication</h2>
+
+<p>Sometimes you need to <strong>decouple timing</strong> between the publisher and subscriber.
+The analysis port&rsquo;s <code>write()</code> function is <em>synchronous</em> &mdash; the subscriber must
+process the transaction immediately. If the subscriber needs to process
+transactions at its own pace (e.g., in a separate thread), use a
+<code>uvm_tlm_analysis_fifo</code>.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 600 60" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow7d" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <rect x="10" y="12" width="110" height="34" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="65" y="34" fill="#1f2328" text-anchor="middle" font-weight="600">Monitor.ap</text>
+    <line x1="120" y1="29" x2="188" y2="29" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7d)"/>
+    <rect x="192" y="6" width="200" height="46" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="292" y="26" fill="#0969da" text-anchor="middle" font-weight="600">uvm_tlm_analysis_fifo</text>
+    <text x="292" y="42" fill="#656d76" text-anchor="middle" font-size="10">(buffers transactions)</text>
+    <line x1="392" y1="29" x2="430" y2="29" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7d)"/>
+    <rect x="434" y="12" width="160" height="34" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="514" y="34" fill="#1f2328" text-anchor="middle">Scoreboard reads</text>
+  </svg>
+</div>
+
+<pre><code>class pkt_scoreboard extends uvm_component;
+  uvm_tlm_analysis_fifo #(pkt_seq_item) input_fifo;
+  uvm_tlm_analysis_fifo #(pkt_seq_item) output_fifo;
+
+  function void build_phase(uvm_phase phase);
+    input_fifo  = new("input_fifo", this);
+    output_fifo = new("output_fifo", this);
+  endfunction
+
+  task run_phase(uvm_phase phase);
+    pkt_seq_item expected, actual;
+
+    forever begin
+      input_fifo.get(expected);    // Blocks until a transaction arrives
+      output_fifo.get(actual);     // Blocks until a transaction arrives
+
+      if (!expected.compare(actual)) begin
+        `uvm_error("SB", "Mismatch detected!")
+      end
+    end
+  endtask
+endclass</code></pre>
+
+<p>The FIFO exposes an <code>analysis_export</code> that you connect to the monitor&rsquo;s
+analysis port:</p>
+
+<pre><code>// In environment connect_phase:
+m_input_monitor.ap.connect(m_scoreboard.input_fifo.analysis_export);
+m_output_monitor.ap.connect(m_scoreboard.output_fifo.analysis_export);</code></pre>
+
+<h3>When to use FIFO vs imp</h3>
+
+<table>
+  <thead>
+    <tr><th>Use case</th><th>Mechanism</th><th>Why</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Simple logging/coverage</td><td><code>analysis_imp</code> + <code>write()</code></td><td>No buffering needed</td></tr>
+    <tr><td>Scoreboard comparison</td><td><code>uvm_tlm_analysis_fifo</code></td><td>Need to match expected vs actual at own pace</td></tr>
+    <tr><td>Reactive sequence</td><td><code>uvm_tlm_analysis_fifo</code></td><td>Sequence thread processes when ready</td></tr>
+    <tr><td>Multiple transaction types</td><td>Multiple <code>analysis_imp</code> with suffixes</td><td>Each type gets its own <code>write()</code></td></tr>
+  </tbody>
+</table>
+
+<!-- Section 7.5 -->
+<h2>7.5 The uvm_subscriber Pattern</h2>
+
+<p>UVM provides <code>uvm_subscriber</code> as a convenience base class for analysis port
+subscribers. It creates the <code>analysis_imp</code> for you and requires you to
+implement a single <code>write()</code> function.</p>
+
+<pre><code>class pkt_coverage extends uvm_subscriber #(pkt_seq_item);
+  `uvm_component_utils(pkt_coverage)
+
+  // Covergroup
+  covergroup pkt_cg;
+    cp_dst: coverpoint t.dst_addr;
+    cp_pri: coverpoint t.priority_level;
+  endgroup
+
+  pkt_seq_item t;  // Store for covergroup reference
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+    pkt_cg = new();
+  endfunction
+
+  // This is the only method you must implement
+  function void write(pkt_seq_item txn);
+    t = txn;
+    pkt_cg.sample();
+  endfunction
+endclass</code></pre>
+
+<p>With <code>uvm_subscriber</code>, the connection is simpler because the <code>analysis_export</code>
+is built in:</p>
+
+<pre><code>// In environment:
+m_monitor.ap.connect(m_coverage.analysis_export);</code></pre>
+
+<!-- Section 7.6 -->
+<h2>7.6 Port/Export Connection Rules</h2>
+
+<p>Here is a quick-reference table for who connects to whom:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 600 250" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow7e" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- Headers -->
+    <text x="120" y="20" fill="#0969da" text-anchor="middle" font-weight="700" font-size="13">INITIATOR (caller)</text>
+    <text x="440" y="20" fill="#0969da" text-anchor="middle" font-weight="700" font-size="13">TARGET (implementer)</text>
+    <line x1="20" y1="30" x2="580" y2="30" stroke="#d0d7de" stroke-width="1"/>
+    <!-- Rows -->
+    <text x="30" y="55" fill="#1f2328">uvm_*_port</text>
+    <line x1="210" y1="51" x2="290" y2="51" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7e)"/>
+    <text x="300" y="55" fill="#1f2328">uvm_*_export</text>
+
+    <text x="30" y="80" fill="#1f2328">uvm_*_port</text>
+    <line x1="210" y1="76" x2="290" y2="76" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7e)"/>
+    <text x="300" y="80" fill="#1f2328">uvm_*_imp</text>
+
+    <text x="30" y="105" fill="#1f2328">uvm_*_export</text>
+    <line x1="210" y1="101" x2="290" y2="101" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7e)"/>
+    <text x="300" y="105" fill="#1f2328">uvm_*_export</text>
+
+    <text x="30" y="130" fill="#1f2328">uvm_*_export</text>
+    <line x1="210" y1="126" x2="290" y2="126" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7e)"/>
+    <text x="300" y="130" fill="#1f2328">uvm_*_imp</text>
+
+    <text x="30" y="160" fill="#1f2328">uvm_analysis_port</text>
+    <line x1="210" y1="156" x2="290" y2="156" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7e)"/>
+    <text x="300" y="160" fill="#1f2328">uvm_analysis_imp</text>
+
+    <text x="30" y="190" fill="#1f2328">uvm_analysis_port</text>
+    <line x1="210" y1="186" x2="290" y2="186" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7e)"/>
+    <text x="300" y="190" fill="#1f2328">uvm_tlm_analysis_fifo.analysis_export</text>
+
+    <text x="30" y="220" fill="#1f2328">uvm_analysis_port</text>
+    <line x1="210" y1="216" x2="290" y2="216" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7e)"/>
+    <text x="300" y="220" fill="#1f2328">uvm_subscriber.analysis_export</text>
+  </svg>
+</div>
+
+<p>The <code>.connect()</code> method is always called on the <strong>initiator</strong> side:</p>
+
+<pre><code>initiator.port.connect(target.export);   // CORRECT
+// target.export.connect(initiator.port);  // WRONG -- will cause error</code></pre>
+
+<!-- Section 7.7 -->
+<h2>7.7 Code Walkthrough: TLM Connections in Our Packet Router Env</h2>
+
+<p>Let us trace every TLM connection in our testbench. Here is the relevant code
+from <code>pkt_router_env.sv</code>:</p>
+
+<h3>Monitor analysis port (from <code>pkt_monitor.sv</code>)</h3>
+
+<pre><code>class pkt_monitor extends uvm_monitor;
+  uvm_analysis_port #(pkt_seq_item) ap;
+
+  function void build_phase(uvm_phase phase);
+    ap = new("ap", this);            // Create the analysis port
+  endfunction
+
+  virtual task collect_packet();
+    // ... reconstruct packet ...
+    ap.write(observed_pkt);          // Broadcast to all subscribers
+  endtask
+endclass</code></pre>
+
+<h3>Agent-level port exposure (from <code>pkt_agent.sv</code>)</h3>
+
+<p>The agent exposes the monitor&rsquo;s analysis port at the agent level so external
+components do not need to reach inside:</p>
+
+<pre><code>class pkt_agent extends uvm_agent;
+  uvm_analysis_port #(pkt_seq_item) ap;
+
+  function void connect_phase(uvm_phase phase);
+    ap = mon.ap;   // Share the monitor's port (not a new connection, just aliasing)
+  endfunction
+endclass</code></pre>
+
+<h3>Environment connections (from <code>pkt_router_env.sv</code>)</h3>
+
+<pre><code>function void connect_phase(uvm_phase phase);
+  // Connect each agent's monitor to the scoreboard
+  foreach (m_pkt_agents[i]) begin
+    m_pkt_agents[i].m_monitor.ap.connect(
+      m_scoreboard.input_exports[i]);        // Input-side FIFO
+    m_pkt_agents[i].m_monitor.ap_out.connect(
+      m_scoreboard.output_exports[i]);       // Output-side FIFO
+  end
+
+  // Connect each agent's monitor to coverage
+  foreach (m_pkt_agents[i]) begin
+    m_pkt_agents[i].m_monitor.ap.connect(
+      m_coverage.analysis_export);           // Subscriber pattern
+  end
+endfunction</code></pre>
+
+<!-- Section 7.8 -->
+<h2>7.8 Full TLM Topology of the Packet Router Env</h2>
+
+<div class="diagram-container">
+  <img src="images/tlm-connections.svg" alt="Full TLM topology of the packet router environment">
+  <div class="diagram-caption">Complete TLM connection topology: monitors broadcast to scoreboard and coverage via analysis ports</div>
+</div>
+
+<!-- Section 7.9 - PREDICT -->
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: What Happens If an Analysis Port Has Zero Subscribers?</div>
+  <div class="predict-content">
+    <p><strong>Question:</strong> You create a monitor with an analysis port and call <code>ap.write()</code>
+    in every cycle. But no one ever connects to the port. What happens?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><strong>Nothing bad happens.</strong> The <code>write()</code> call simply does nothing &mdash; there are no
+        subscribers to notify, so no function is called. This is by design. An
+        analysis port with zero subscribers is perfectly legal.</p>
+
+        <p>This is one of the great advantages of analysis ports: components do not need
+        to know (or care) whether anyone is listening. The monitor works identically
+        whether zero, one, or ten subscribers are connected.</p>
+
+        <p>However, if you <em>expected</em> a subscriber to be connected and it is not, you
+        will get no errors &mdash; just silent data loss. This makes typos in connection
+        paths particularly sneaky to debug.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 7.10 - PREDICT -->
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: What Happens If You Connect a Port to Two Exports?</div>
+  <div class="predict-content">
+    <p><strong>Question:</strong> You have a <code>uvm_blocking_put_port</code> and you try to connect it
+    to two different exports. What happens?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>For a regular <strong>put port</strong>, this is an error. A <code>uvm_blocking_put_port</code> supports
+        exactly one connection. Calling <code>connect()</code> a second time will cause a UVM
+        fatal error at elaboration time: <code>&quot;port already connected&quot;</code>.</p>
+
+        <p>The exception is <strong>analysis ports</strong>, which support <em>unlimited</em> connections.
+        This is the fundamental difference:</p>
+
+        <table>
+          <thead>
+            <tr><th>Port Type</th><th>Max Connections</th><th>Use Case</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>uvm_*_put_port</code></td><td>1</td><td>Point-to-point</td></tr>
+            <tr><td><code>uvm_*_get_port</code></td><td>1</td><td>Point-to-point</td></tr>
+            <tr><td><code>uvm_analysis_port</code></td><td>Unlimited</td><td>Broadcast (observer pattern)</td></tr>
+          </tbody>
+        </table>
+
+        <p>If you need one-to-many with a regular port, use an analysis port instead,
+        or add a FIFO in between.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 7.11 - Exercise 1 -->
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise 1: Add a Transaction Logger Subscriber</div>
+  <div class="exercise-content">
+    <p><strong>Your task:</strong> Create a component called <code>pkt_logger</code> that subscribes to the
+    monitor&rsquo;s analysis port and writes every observed transaction to a log file.</p>
+
+    <h4>Requirements</h4>
+    <ul>
+      <li>Extend <code>uvm_subscriber #(pkt_seq_item)</code></li>
+      <li>In the <code>write()</code> function, format the transaction and write it to a file</li>
+      <li>Open the file in <code>build_phase</code>, close it in <code>final_phase</code></li>
+      <li>Connect it to one agent&rsquo;s monitor in the environment</li>
+    </ul>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+        <pre><code>class pkt_logger extends uvm_subscriber #(pkt_seq_item);
+  `uvm_component_utils(pkt_logger)
+
+  int fd;  // File descriptor
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+    fd = $fopen("pkt_log.txt", "w");
+    if (fd == 0)
+      `uvm_fatal("LOGGER", "Could not open log file")
+    $fwrite(fd, "%-10s %-6s %-6s %-6s %-6s %-10s\n",
+            "TIME", "SRC", "DST", "PRI", "LEN", "CRC_OK");
+    $fwrite(fd, "%s\n", {50{"-"}});
+  endfunction
+
+  function void write(pkt_seq_item t);
+    $fwrite(fd, "%-10t 0x%02h   0x%02h   %0d      %-6d %s\n",
+            $time, t.src_addr, t.dst_addr, t.priority_level,
+            t.packet_length,
+            t.has_crc_error ? "ERROR" : "OK");
+  endfunction
+
+  function void final_phase(uvm_phase phase);
+    super.final_phase(phase);
+    if (fd != 0) $fclose(fd);
+    `uvm_info("LOGGER", "Log file closed", UVM_LOW)
+  endfunction
+endclass</code></pre>
+
+        <p><strong>Connection in the environment:</strong></p>
+
+        <pre><code>// In pkt_router_env:
+pkt_logger m_logger;
+
+function void build_phase(uvm_phase phase);
+  // ... existing code ...
+  m_logger = pkt_logger::type_id::create("logger", this);
+endfunction
+
+function void connect_phase(uvm_phase phase);
+  // ... existing connections ...
+  m_pkt_agents[0].ap.connect(m_logger.analysis_export);
+endfunction</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 7.12 - Exercise 2 -->
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise 2: Create a TLM FIFO Connection Between Custom Components</div>
+  <div class="exercise-content">
+    <p><strong>Your task:</strong> Create two components &mdash; a <code>pkt_producer</code> that generates
+    transactions in <code>run_phase</code>, and a <code>pkt_consumer</code> that processes them. Connect
+    them through a <code>uvm_tlm_fifo</code> (not analysis FIFO &mdash; a regular TLM FIFO).</p>
+
+    <h4>Design sketch</h4>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 600 60" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+        <defs>
+          <marker id="arrow7f" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+        </defs>
+        <rect x="10" y="12" width="120" height="34" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+        <text x="70" y="34" fill="#1f2328" text-anchor="middle" font-weight="600">pkt_producer</text>
+        <line x1="130" y1="29" x2="198" y2="29" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7f)"/>
+        <text x="164" y="22" fill="#656d76" text-anchor="middle" font-size="10">put_port</text>
+        <rect x="202" y="6" width="160" height="46" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+        <text x="282" y="34" fill="#0969da" text-anchor="middle" font-weight="600">uvm_tlm_fifo</text>
+        <line x1="362" y1="29" x2="430" y2="29" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow7f)"/>
+        <text x="396" y="22" fill="#656d76" text-anchor="middle" font-size="10">get_port</text>
+        <rect x="434" y="12" width="130" height="34" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+        <text x="499" y="34" fill="#1f2328" text-anchor="middle" font-weight="600">pkt_consumer</text>
+      </svg>
+    </div>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+        <pre><code>class pkt_producer extends uvm_component;
+  `uvm_component_utils(pkt_producer)
+
+  uvm_blocking_put_port #(pkt_seq_item) put_port;
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+    put_port = new("put_port", this);
+  endfunction
+
+  task run_phase(uvm_phase phase);
+    pkt_seq_item pkt;
+    phase.raise_objection(this);
+
+    repeat (10) begin
+      pkt = pkt_seq_item::type_id::create("pkt");
+      if (!pkt.randomize()) `uvm_fatal("PROD", "Randomize failed")
+      put_port.put(pkt);   // Blocks if FIFO is full
+      `uvm_info("PROD", {"Put: ", pkt.convert2string()}, UVM_MEDIUM)
+      #10;
+    end
+
+    phase.drop_objection(this);
+  endtask
+endclass
+
+class pkt_consumer extends uvm_component;
+  `uvm_component_utils(pkt_consumer)
+
+  uvm_blocking_get_port #(pkt_seq_item) get_port;
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+    get_port = new("get_port", this);
+  endfunction
+
+  task run_phase(uvm_phase phase);
+    pkt_seq_item pkt;
+    forever begin
+      get_port.get(pkt);   // Blocks if FIFO is empty
+      `uvm_info("CONS", {"Got: ", pkt.convert2string()}, UVM_MEDIUM)
+      #20;  // Simulate slower processing
+    end
+  endtask
+endclass</code></pre>
+
+        <p><strong>Connecting them with a FIFO in a parent environment:</strong></p>
+
+        <pre><code>class tlm_demo_env extends uvm_env;
+  pkt_producer        m_prod;
+  pkt_consumer        m_cons;
+  uvm_tlm_fifo #(pkt_seq_item) m_fifo;
+
+  function void build_phase(uvm_phase phase);
+    m_prod = pkt_producer::type_id::create("prod", this);
+    m_cons = pkt_consumer::type_id::create("cons", this);
+    m_fifo = new("fifo", this, 4);  // Depth = 4
+  endfunction
+
+  function void connect_phase(uvm_phase phase);
+    m_prod.put_port.connect(m_fifo.put_export);
+    m_cons.get_port.connect(m_fifo.get_export);
+  endfunction
+endclass</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 7.13 -->
+<h2>7.13 Debugging Scenario: &ldquo;TLM Connection Error at connect_phase&rdquo;</h2>
+
+<p>You see this error message:</p>
+
+<pre><code>UVM_FATAL @ 0: reporter [ILLCRT] ... connection count of 0 does not meet
+required minimum of 1</code></pre>
+
+<h3>What it means</h3>
+
+<p>A port declared with a minimum connection count of 1 was never connected.
+Every <code>uvm_blocking_put_port</code>, <code>uvm_blocking_get_port</code>, etc., requires at
+least one connection by default.</p>
+
+<h3>Common causes and fixes</h3>
+
+<p><strong>Cause 1: Typo in the connection path</strong></p>
+
+<pre><code>// WRONG: "mon" vs "m_monitor"
+m_agent.mon.ap.connect(m_scoreboard.imp);     // If the handle is actually m_monitor
+// FIX:
+m_agent.m_monitor.ap.connect(m_scoreboard.imp);</code></pre>
+
+<p><strong>Cause 2: Component not created before connecting</strong></p>
+
+<pre><code>// build_phase forgot to create the scoreboard
+if (m_cfg.enable_scoreboard) begin
+  m_scoreboard = pkt_scoreboard::type_id::create("sb", this);
+end
+// connect_phase tries to connect without checking:
+m_monitor.ap.connect(m_scoreboard.imp);   // NULL HANDLE if scoreboard disabled!
+
+// FIX:
+if (m_cfg.enable_scoreboard &amp;&amp; m_scoreboard != null) begin
+  m_monitor.ap.connect(m_scoreboard.imp);
+end</code></pre>
+
+<p><strong>Cause 3: Connecting in the wrong direction</strong></p>
+
+<pre><code>// WRONG: export.connect(port) -- backwards!
+m_scoreboard.imp.connect(m_monitor.ap);
+// FIX: port.connect(imp) -- initiator to target
+m_monitor.ap.connect(m_scoreboard.imp);</code></pre>
+
+<p><strong>Cause 4: Port created in wrong phase</strong></p>
+
+<p>Ports must be created in <code>build_phase</code>, not <code>connect_phase</code>. If a port does
+not exist yet when <code>connect()</code> is called, you get a null-handle error.</p>
+
+<!-- Section 7.14 -->
+<h2>7.14 Debugging Scenario: &ldquo;Subscriber&rsquo;s write() Never Called&rdquo;</h2>
+
+<p>Your <code>pkt_coverage</code> subscriber extends <code>uvm_subscriber</code> and implements
+<code>write()</code>, but the function never executes. Coverage stays at 0%.</p>
+
+<h3>Debugging checklist</h3>
+
+<p><strong>Step 1: Is the monitor collecting packets?</strong><br>
+Add <code>uvm_info</code> inside <code>ap.write()</code> in the monitor. If the monitor never
+calls <code>write()</code>, the problem is upstream (packets not appearing on the
+interface).</p>
+
+<p><strong>Step 2: Is the analysis port created?</strong><br>
+Check that <code>ap = new("ap", this)</code> is called in the monitor&rsquo;s <code>build_phase</code>.
+A null analysis port will silently drop all <code>write()</code> calls.</p>
+
+<p><strong>Step 3: Is the connection made?</strong><br>
+In the environment&rsquo;s <code>connect_phase</code>, verify the connection:</p>
+
+<pre><code>m_monitor.ap.connect(m_coverage.analysis_export);</code></pre>
+
+<p>Add a print statement to confirm this line executes. A conditional guard
+(<code>if enable_coverage</code>) might be preventing it.</p>
+
+<p><strong>Step 4: Is the subscriber created?</strong><br>
+If <code>m_coverage</code> is null because it was conditionally built but not created,
+the connection line itself will fail with a null-handle error. But if the
+connection line is also conditionally guarded, both might silently be skipped.</p>
+
+<p><strong>Step 5: Is the right analysis_export used?</strong><br>
+<code>uvm_subscriber</code> has a built-in <code>analysis_export</code>. If you accidentally
+created a second imp with the same type, the connection might go to the
+wrong one.</p>
+
+<p><strong>Step 6: Check UVM topology</strong><br>
+Add this to <code>end_of_elaboration_phase</code>:</p>
+
+<pre><code>uvm_top.print_topology();</code></pre>
+
+<p>This shows every component and its connections, making missing connections
+visible.</p>
+
+<!-- Section 7.15 -->
+<h2>7.15 Common Misunderstandings</h2>
+
+<h3>Blocking vs nonblocking TLM</h3>
+
+<table>
+  <thead>
+    <tr><th>Type</th><th>Methods</th><th>Behavior</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Blocking</td><td><code>put()</code>, <code>get()</code>, <code>peek()</code></td><td><strong>Tasks</strong> &mdash; can consume time, will wait</td></tr>
+    <tr><td>Nonblocking</td><td><code>try_put()</code>, <code>try_get()</code>, <code>try_peek()</code></td><td><strong>Functions</strong> &mdash; return immediately, may fail</td></tr>
+    <tr><td>Analysis</td><td><code>write()</code></td><td><strong>Function</strong> &mdash; nonblocking, broadcast, never fails</td></tr>
+  </tbody>
+</table>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall</div>
+  <div class="pitfall-content">
+    <p>Trying to call a time-consuming operation inside <code>write()</code>.
+    Since <code>write()</code> is a function (not a task), you cannot use <code>#delay</code>, <code>@event</code>,
+    or <code>wait</code> inside it. If you need time-consuming processing, use a FIFO to
+    buffer transactions and process them in a <code>run_phase</code> task.</p>
+  </div>
+</div>
+
+<h3>Port direction confusion</h3>
+
+<p>The terms &ldquo;port&rdquo; and &ldquo;export&rdquo; describe the <strong>role</strong>, not the data direction:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 500 110" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <rect x="10" y="8" width="70" height="26" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1"/>
+    <text x="45" y="26" fill="#0969da" text-anchor="middle" font-weight="700">port</text>
+    <text x="90" y="26" fill="#1f2328">= "I will CALL methods" (initiator)</text>
+
+    <rect x="10" y="44" width="70" height="26" rx="4" fill="rgba(88,166,255,0.10)" stroke="#0969da" stroke-width="1"/>
+    <text x="45" y="62" fill="#0969da" text-anchor="middle" font-weight="700">export</text>
+    <text x="90" y="62" fill="#1f2328">= "I will RECEIVE calls" (target)</text>
+
+    <rect x="10" y="80" width="70" height="26" rx="4" fill="#eef6ff" stroke="#0969da" stroke-width="1"/>
+    <text x="45" y="98" fill="#0969da" text-anchor="middle" font-weight="700">imp</text>
+    <text x="90" y="98" fill="#1f2328">= "I will IMPLEMENT the method" (final target)</text>
+  </svg>
+</div>
+
+<p>A <code>put_port</code> does not mean &ldquo;I put data out through this port.&rdquo; It means
+&ldquo;I am the one calling <code>put()</code>.&rdquo; Similarly, a <code>get_port</code> means &ldquo;I am the one
+calling <code>get()</code>&rdquo; &mdash; data flows <em>into</em> the component that has the get_port.</p>
+
+<h3>Analysis port is NOT the same as a regular port</h3>
+
+<pre><code>  uvm_analysis_port:      function void write(T t);   -- broadcast, 0..N connections
+  uvm_blocking_put_port:  task put(T t);               -- point-to-point, exactly 1 connection</code></pre>
+
+<p>These are fundamentally different mechanisms. Do not try to substitute one
+for the other.</p>
+
+<h3>Multiple analysis imps in one component</h3>
+
+<p>If a component needs to subscribe to two different analysis ports of different
+types, you cannot have two <code>write()</code> functions with the same signature. Use the
+<code>uvm_analysis_imp_decl</code> macro:</p>
+
+<pre><code>`uvm_analysis_imp_decl(_input)
+`uvm_analysis_imp_decl(_output)
+
+class my_scoreboard extends uvm_component;
+  uvm_analysis_imp_input  #(pkt_seq_item, my_scoreboard) input_imp;
+  uvm_analysis_imp_output #(pkt_seq_item, my_scoreboard) output_imp;
+
+  function void write_input(pkt_seq_item t);
+    // Handle input-side transaction
+  endfunction
+
+  function void write_output(pkt_seq_item t);
+    // Handle output-side transaction
+  endfunction
+endclass</code></pre>
+
+<!-- Section 7.16 - Checkpoint Quiz -->
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> What is the maximum number of connections an <code>uvm_analysis_port</code>
+    can support?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Exactly one (point-to-point)</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> Up to 16 subscribers</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">c</span> Unlimited &mdash; zero, one, or any number of subscribers</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> Up to the number configured at compile time</div>
+    </div>
+    <div class="quiz-explanation">
+      Unlimited. An analysis port can have zero, one, or any number of subscribers.
+      This is its key difference from regular TLM ports, which are point-to-point
+      (maximum one connection).
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> Why is <code>write()</code> a function and not a task in the analysis port pattern?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> It is a SystemVerilog language limitation</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> So the publisher (monitor) is never blocked by any subscriber, guaranteeing fire-and-forget semantics</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Functions are faster than tasks in simulation</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> There is no technical reason; it is just a convention</div>
+    </div>
+    <div class="quiz-explanation">
+      Because the publisher (monitor) should not be blocked by any subscriber.
+      If <code>write()</code> were a task, a slow subscriber could stall the monitor, preventing
+      it from observing further transactions on the interface. Making it a function
+      guarantees that the monitor can fire-and-forget. The tradeoff: subscribers cannot
+      do time-consuming work in <code>write()</code>. They must buffer transactions (via a FIFO)
+      if they need to process them over time.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> In our packet router environment, why does the scoreboard use
+    <code>uvm_tlm_analysis_fifo</code> while the coverage collector uses <code>uvm_subscriber</code>?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> The scoreboard needs higher performance than the coverage collector</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> The scoreboard needs blocking get() to match expected vs actual; coverage just samples immediately in write()</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> It is arbitrary; they could be swapped</div>
+    </div>
+    <div class="quiz-explanation">
+      The scoreboard needs to <strong>match</strong> expected packets against actual packets. This matching
+      happens in <code>run_phase</code> as a blocking operation &mdash; it waits for both an expected and
+      an actual packet to arrive before comparing. A FIFO provides the buffering
+      and blocking <code>get()</code> semantics needed for this. The coverage collector just needs to
+      sample a covergroup whenever a transaction arrives &mdash; a simple, immediate operation
+      that fits perfectly in a non-blocking <code>write()</code> function.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> What happens if you forget <code>ap = new("ap", this)</code> in the monitor&rsquo;s
+    <code>build_phase</code>?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> The analysis port is automatically created by UVM</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> The <code>ap</code> handle will be null, and <code>ap.write()</code> will cause a null pointer crash</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> The port works but silently drops all transactions</div>
+    </div>
+    <div class="quiz-explanation">
+      The <code>ap</code> handle will be null. When you call <code>ap.write(pkt)</code>, you will get a
+      null pointer dereference, typically manifesting as a simulation crash or a
+      cryptic SystemVerilog error. Always create your ports and exports in <code>build_phase</code>.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> You need a component that subscribes to two analysis ports, both
+    carrying <code>pkt_seq_item</code>. How do you handle the duplicate <code>write()</code> function?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Use two separate subscriber components</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> Use <code>uvm_analysis_imp_decl</code> to create suffixed imp types with <code>write_expected()</code> and <code>write_actual()</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Overload the write() function with different parameter types</div>
+    </div>
+    <div class="quiz-explanation">
+      Use <code>uvm_analysis_imp_decl</code> to create suffixed imp types:
+      <pre><code>`uvm_analysis_imp_decl(_expected)
+`uvm_analysis_imp_decl(_actual)
+
+class my_sb extends uvm_component;
+  uvm_analysis_imp_expected #(pkt_seq_item, my_sb) exp_imp;
+  uvm_analysis_imp_actual   #(pkt_seq_item, my_sb) act_imp;
+
+  function void write_expected(pkt_seq_item t); ... endfunction
+  function void write_actual(pkt_seq_item t);   ... endfunction
+endclass</code></pre>
+      Each imp gets its own <code>write_&lt;suffix&gt;()</code> function, resolving the ambiguity.
+    </div>
+  </div>
+</div>
+
+<!-- Section 7.17 -->
+<h2>7.17 Next-Step Extension</h2>
+
+<ol>
+  <li><strong>TLM2 sockets:</strong> Research <code>uvm_tlm_b_initiator_socket</code> and
+  <code>uvm_tlm_b_target_socket</code>. These provide bidirectional communication
+  (request + response) and are used for bus-level modeling.</li>
+  <li><strong>Port arrays:</strong> For our multichannel router, explore using
+  <code>uvm_analysis_port</code> arrays indexed by channel number instead of
+  individual port instances.</li>
+  <li><strong>Custom FIFO policies:</strong> Create a <code>uvm_tlm_analysis_fifo</code> subclass
+  that drops transactions when full (instead of blocking), simulating
+  a lossy channel.</li>
+</ol>
+
+<blockquote>
+  <p><strong>Coming up in Lesson 8:</strong> We will build a real scoreboard for the packet
+  router &mdash; predicting expected outputs, matching them against actual results,
+  and handling all the tricky corner cases like out-of-order delivery.</p>
+</blockquote>
+
+<!-- Bottom nav -->
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-6" onclick="UVMTutorial.navigateToLesson(6);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn" href="#lesson-8" onclick="UVMTutorial.navigateToLesson(8);return false">Next &rarr;</a>
+</div>

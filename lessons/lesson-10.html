@@ -1,0 +1,1037 @@
+<!-- Lesson 10 content -->
+<h1>Lesson 10: Virtual Sequences and Multi-Agent Coordination &mdash; Scaling Up</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 45-60 minutes</span>
+  <span><strong>Prerequisites:</strong> Lessons 1-9 (Sequences, TLM, Scoreboards, Coverage)</span>
+</div>
+
+<blockquote>
+  <p><strong>Where we are:</strong> You can verify a single channel of the packet router end to
+  end: sequences generate packets, the driver pushes them into the DUT, the
+  monitor observes the output, and the scoreboard checks correctness. But our
+  DUT has <em>four channels</em> and an <em>APB configuration interface</em>. How do you
+  coordinate stimulus across all of them? That is the job of virtual sequences.</p>
+</blockquote>
+
+<!-- Section 10.1 -->
+<h2>10.1 Why Virtual Sequences?</h2>
+
+<p>Consider this test scenario:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 520 170" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <rect x="10" y="5" width="500" height="160" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="30" y="28" fill="#0969da" font-weight="700">Test Scenario:</text>
+    <circle cx="30" cy="48" r="8" fill="rgba(88,166,255,0.2)" stroke="#0969da" stroke-width="1"/>
+    <text x="30" y="52" fill="#0969da" text-anchor="middle" font-size="10" font-weight="700">1</text>
+    <text x="46" y="52" fill="#1f2328">Configure the router via APB: enable channels 0-3, set priority mode</text>
+    <circle cx="30" cy="72" r="8" fill="rgba(88,166,255,0.2)" stroke="#0969da" stroke-width="1"/>
+    <text x="30" y="76" fill="#0969da" text-anchor="middle" font-size="10" font-weight="700">2</text>
+    <text x="46" y="76" fill="#1f2328">Start packet traffic on channels 0 and 1 simultaneously</text>
+    <circle cx="30" cy="96" r="8" fill="rgba(88,166,255,0.2)" stroke="#0969da" stroke-width="1"/>
+    <text x="30" y="100" fill="#0969da" text-anchor="middle" font-size="10" font-weight="700">3</text>
+    <text x="46" y="100" fill="#1f2328">After 50 packets, reconfigure channel 2's priority via APB</text>
+    <circle cx="30" cy="120" r="8" fill="rgba(88,166,255,0.2)" stroke="#0969da" stroke-width="1"/>
+    <text x="30" y="124" fill="#0969da" text-anchor="middle" font-size="10" font-weight="700">4</text>
+    <text x="46" y="124" fill="#1f2328">Start traffic on channel 2</text>
+    <circle cx="30" cy="144" r="8" fill="rgba(88,166,255,0.2)" stroke="#0969da" stroke-width="1"/>
+    <text x="30" y="148" fill="#0969da" text-anchor="middle" font-size="10" font-weight="700">5</text>
+    <text x="46" y="148" fill="#1f2328">Wait for all channels to drain</text>
+  </svg>
+</div>
+
+<p>A regular sequence runs on <em>one</em> sequencer and drives <em>one</em> interface. You
+cannot coordinate APB configuration writes and packet traffic from a single
+regular sequence. You need something that sits <em>above</em> the individual agents
+and orchestrates them.</p>
+
+<div class="diagram-container">
+  <img src="images/virtual-sequence-topology.svg" alt="Virtual sequence topology showing orchestration of multiple agents">
+  <div class="diagram-caption">Virtual sequence orchestrates APB and packet sequencers across all channels</div>
+</div>
+
+<p>A <strong>virtual sequence</strong> runs on a <strong>virtual sequencer</strong> &mdash; a sequencer that does
+not drive any interface itself. Instead, it holds <em>handles</em> to the real
+sequencers inside each agent. Sub-sequences are started on those real
+sequencers, and the virtual sequence coordinates the timing.</p>
+
+<!-- Section 10.2 -->
+<h2>10.2 The Virtual Sequencer: Handles to Sub-Sequencers</h2>
+
+<p>Let us revisit our virtual sequencer from <code>pkt_router_virtual_sequencer.sv</code>:</p>
+
+<pre><code>class pkt_router_virtual_seqr extends uvm_sequencer;
+  `uvm_component_utils(pkt_router_virtual_seqr)
+
+  // Handles to real sequencers (NOT instances -- just references)
+  uvm_sequencer #(pkt_item) pkt_seqr[];    // One per channel
+  uvm_sequencer #(apb_item) apb_seqr;      // APB config sequencer
+
+  function new(string name = "pkt_router_virtual_seqr",
+               uvm_component parent = null);
+    super.new(name, parent);
+  endfunction
+endclass</code></pre>
+
+<p>Key points:</p>
+<ul>
+  <li>The virtual sequencer extends <code>uvm_sequencer</code> (no type parameter)</li>
+  <li>It does <strong>not</strong> create the sub-sequencers &mdash; they exist inside agents</li>
+  <li>The handles are assigned in the <strong>environment&rsquo;s connect_phase</strong></li>
+</ul>
+
+<h3>Wiring in the environment (from <code>pkt_router_env.sv</code>)</h3>
+
+<pre><code>function void connect_phase(uvm_phase phase);
+  // Size the handle array
+  m_vseqr.pkt_seqr = new[m_cfg.num_channels];
+
+  // Point each handle at the real sequencer inside each agent
+  foreach (m_pkt_agents[i]) begin
+    if (m_cfg.pkt_agent_is_active[i] == UVM_ACTIVE) begin
+      m_vseqr.pkt_seqr[i] = m_pkt_agents[i].m_sequencer;
+    end
+  end
+
+  if (m_cfg.apb_agent_is_active == UVM_ACTIVE) begin
+    m_vseqr.apb_seqr = m_apb_agent.m_sequencer;
+  end
+endfunction</code></pre>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall</div>
+  <div class="pitfall-content">
+    <p>If you forget to assign a handle, it stays <code>null</code>. When the
+    virtual sequence tries to start a sub-sequence on a null sequencer, you get
+    a null-pointer crash at runtime. This is one of the most common virtual
+    sequence bugs.</p>
+  </div>
+</div>
+
+<!-- Section 10.3 -->
+<h2>10.3 Synchronization Patterns</h2>
+
+<p>Virtual sequences need to coordinate timing across agents. Here are the
+major patterns.</p>
+
+<h3>Pattern 1: Sequential (configure, then traffic)</h3>
+
+<p>The simplest pattern. Do one thing, then the next.</p>
+
+<pre><code>virtual task body();
+  apb_config_seq  cfg_seq;
+  pkt_burst_seq   traffic;
+
+  // Step 1: Configure DUT via APB
+  cfg_seq = apb_config_seq::type_id::create("cfg_seq");
+  cfg_seq.start(p_sequencer.apb_seqr);
+
+  // Step 2: Send packets (only after config is done)
+  traffic = pkt_burst_seq::type_id::create("traffic");
+  traffic.start(p_sequencer.pkt_seqr[0]);
+endtask</code></pre>
+
+<h3>Pattern 2: Parallel (simultaneous traffic on multiple channels)</h3>
+
+<p>Use <code>fork...join</code> to run sub-sequences concurrently.</p>
+
+<pre><code>virtual task body();
+  fork
+    begin  // Channel 0 traffic
+      pkt_burst_seq seq0 = pkt_burst_seq::type_id::create("seq0");
+      seq0.start(p_sequencer.pkt_seqr[0]);
+    end
+    begin  // Channel 1 traffic
+      pkt_burst_seq seq1 = pkt_burst_seq::type_id::create("seq1");
+      seq1.start(p_sequencer.pkt_seqr[1]);
+    end
+    begin  // Channel 2 traffic
+      pkt_burst_seq seq2 = pkt_burst_seq::type_id::create("seq2");
+      seq2.start(p_sequencer.pkt_seqr[2]);
+    end
+  join  // Wait for ALL to finish
+endtask</code></pre>
+
+<h3>Pattern 3: Events (synchronization points)</h3>
+
+<p>Use <code>uvm_event</code> or SystemVerilog events to coordinate timing.</p>
+
+<pre><code>virtual task body();
+  uvm_event config_done = new("config_done");
+
+  fork
+    begin  // APB configuration thread
+      apb_config_seq cfg = apb_config_seq::type_id::create("cfg");
+      cfg.start(p_sequencer.apb_seqr);
+      config_done.trigger();  // Signal: config is complete
+    end
+
+    begin  // Packet traffic thread -- waits for config
+      config_done.wait_trigger();  // Block until config_done fires
+      pkt_burst_seq traffic = pkt_burst_seq::type_id::create("traffic");
+      traffic.start(p_sequencer.pkt_seqr[0]);
+    end
+  join
+endtask</code></pre>
+
+<h3>Pattern 4: Barriers (all threads reach a point before continuing)</h3>
+
+<p>Use a <code>uvm_barrier</code> when you need multiple threads to synchronize at a
+rendezvous point.</p>
+
+<pre><code>virtual task body();
+  uvm_barrier sync_point = new("sync_point", 3);  // Wait for 3 threads
+
+  fork
+    begin  // Channel 0
+      send_initial_burst(0);
+      sync_point.wait_for();  // Block until all 3 arrive
+      send_stress_burst(0);
+    end
+    begin  // Channel 1
+      send_initial_burst(1);
+      sync_point.wait_for();  // Block until all 3 arrive
+      send_stress_burst(1);
+    end
+    begin  // Channel 2
+      send_initial_burst(2);
+      sync_point.wait_for();  // Block until all 3 arrive
+      send_stress_burst(2);
+    end
+  join
+endtask</code></pre>
+
+<!-- Section 10.4 -->
+<h2>10.4 Multi-Channel Verification Challenges</h2>
+
+<p>Working with multiple channels introduces problems you never see with a
+single agent.</p>
+
+<h3>Challenge 1: Resource contention</h3>
+
+<p>Two channels try to route packets to the same output channel simultaneously.
+The DUT must arbitrate. Your scoreboard must handle non-deterministic output
+ordering.</p>
+
+<h3>Challenge 2: Configuration vs data races</h3>
+
+<p>APB writes take time. If a sequence starts packets on channel 2 before the
+APB write enabling channel 2 completes, packets may be dropped.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 520 130" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <rect x="10" y="5" width="500" height="120" rx="6" fill="rgba(248,81,73,0.08)" stroke="#cf222e" stroke-width="1.5"/>
+    <text x="30" y="28" fill="#cf222e" font-weight="700">Race Condition Timeline:</text>
+    <text x="30" y="50" fill="#1f2328"><tspan fill="#656d76">Time 100:</tspan> APB write to enable channel 2 (takes 3 cycles)</text>
+    <text x="30" y="68" fill="#1f2328"><tspan fill="#656d76">Time 101:</tspan> Packet sequence starts on channel 2</text>
+    <text x="30" y="86" fill="#cf222e" font-weight="600"><tspan fill="#656d76">Time 102:</tspan> Packet driven -- channel 2 NOT enabled yet!</text>
+    <text x="30" y="106" fill="#1f2328"><tspan fill="#656d76">Time 103:</tspan> APB write completes -- too late, packet dropped</text>
+  </svg>
+</div>
+
+<h3>Challenge 3: Shared state</h3>
+
+<p>All channels share the global enable bit, the arbitration mode, and the routing
+table. A change affecting one channel affects all channels.</p>
+
+<h3>Challenge 4: End-of-test drain</h3>
+
+<p>With multiple channels, each with its own pipeline depth, you need to wait for
+the slowest channel to drain before ending the test.</p>
+
+<pre><code>// In the test:
+virtual task run_phase(uvm_phase phase);
+  phase.raise_objection(this);
+
+  // Run the virtual sequence
+  vseq.start(env.m_vseqr);
+
+  // Drain time: wait for all channels to flush
+  // The slowest path determines the drain time
+  #(MAX_PKT_LEN * NUM_CHANNELS * CLK_PERIOD);
+
+  phase.drop_objection(this);
+endtask</code></pre>
+
+<!-- Section 10.5 -->
+<h2>10.5 Passive vs Active Agents in Subsystem Verification</h2>
+
+<p>When you integrate the packet router into a larger SoC, some interfaces will
+be driven by other blocks, not your testbench. In that case, you use
+<strong>passive agents</strong> (monitor only) on those interfaces.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 600 200" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow10c" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- CPU subsystem -->
+    <rect x="20" y="20" width="160" height="50" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="100" y="42" fill="#1f2328" text-anchor="middle" font-weight="600">CPU subsystem</text>
+    <text x="100" y="58" fill="#656d76" text-anchor="middle" font-size="10">(drives APB)</text>
+    <!-- APB arrow -->
+    <line x1="180" y1="45" x2="238" y2="45" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow10c)"/>
+    <text x="209" y="38" fill="#656d76" text-anchor="middle" font-size="10">APB</text>
+    <!-- Packet Router -->
+    <rect x="242" y="20" width="160" height="50" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="322" y="42" fill="#0969da" text-anchor="middle" font-weight="600">Packet Router</text>
+    <text x="322" y="58" fill="#656d76" text-anchor="middle" font-size="10">(DUT)</text>
+    <!-- Pkt arrow -->
+    <line x1="402" y1="45" x2="458" y2="45" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow10c)"/>
+    <text x="430" y="38" fill="#656d76" text-anchor="middle" font-size="10">Pkt</text>
+    <!-- Network -->
+    <rect x="462" y="26" width="100" height="38" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="512" y="50" fill="#1f2328" text-anchor="middle">Network</text>
+    <!-- Passive agents -->
+    <line x1="100" y1="70" x2="100" y2="110" stroke="#d0d7de" stroke-width="1.5" stroke-dasharray="4,3"/>
+    <rect x="20" y="114" width="160" height="60" rx="6" fill="#f8f9fa" stroke="#f0883e" stroke-width="1.5" stroke-dasharray="4,3"/>
+    <text x="100" y="136" fill="#f0883e" text-anchor="middle" font-weight="600">PASSIVE agent</text>
+    <text x="100" y="152" fill="#656d76" text-anchor="middle" font-size="10">monitor only</text>
+    <text x="100" y="166" fill="#656d76" text-anchor="middle" font-size="10">No driver/sequencer</text>
+
+    <line x1="322" y1="70" x2="322" y2="110" stroke="#d0d7de" stroke-width="1.5" stroke-dasharray="4,3"/>
+    <rect x="242" y="114" width="160" height="60" rx="6" fill="#f8f9fa" stroke="#f0883e" stroke-width="1.5" stroke-dasharray="4,3"/>
+    <text x="322" y="136" fill="#f0883e" text-anchor="middle" font-weight="600">PASSIVE agent</text>
+    <text x="322" y="152" fill="#656d76" text-anchor="middle" font-size="10">monitor only</text>
+    <text x="322" y="166" fill="#656d76" text-anchor="middle" font-size="10">No driver/sequencer</text>
+  </svg>
+</div>
+
+<p>In this scenario:</p>
+<ul>
+  <li>APB agent is <strong>passive</strong> &mdash; the CPU drives the APB bus</li>
+  <li>Output packet agents might be <strong>passive</strong> &mdash; the network handles output</li>
+  <li>Input packet agents remain <strong>active</strong> &mdash; our testbench generates input traffic</li>
+  <li>The virtual sequencer only has handles to active agents</li>
+</ul>
+
+<pre><code>// Environment adjusts based on config:
+if (m_cfg.pkt_agent_is_active[i] == UVM_ACTIVE) begin
+  m_vseqr.pkt_seqr[i] = m_pkt_agents[i].seqr;  // Active: has sequencer
+end else begin
+  m_vseqr.pkt_seqr[i] = null;  // Passive: no sequencer
+end</code></pre>
+
+<blockquote>
+  <p><strong>KEY INSIGHT:</strong> Passive agents still have monitors and analysis ports.
+  The scoreboard and coverage collector work identically regardless of whether
+  the agent is active or passive. This is the power of TLM decoupling.</p>
+</blockquote>
+
+<!-- Section 10.6 -->
+<h2>10.6 Code Walkthrough: Virtual Sequencer and Multichannel Sequence</h2>
+
+<h3>The virtual sequencer (already reviewed above)</h3>
+
+<p>Key properties:</p>
+<ul>
+  <li>Extends <code>uvm_sequencer</code> (unparameterized)</li>
+  <li>Holds handles: <code>pkt_seqr[]</code> and <code>apb_seqr</code></li>
+  <li>Handles are assigned in <code>connect_phase</code>, not <code>build_phase</code></li>
+</ul>
+
+<h3>A complete multichannel virtual sequence</h3>
+
+<pre><code>class pkt_router_multichannel_vseq extends uvm_sequence;
+  `uvm_object_utils(pkt_router_multichannel_vseq)
+  `uvm_declare_p_sequencer(pkt_router_virtual_seqr)
+
+  // Configuration
+  int unsigned num_pkts_per_channel = 20;
+
+  function new(string name = "pkt_router_multichannel_vseq");
+    super.new(name);
+  endfunction
+
+  virtual task body();
+    // Raise objection
+    if (starting_phase != null)
+      starting_phase.raise_objection(this);
+
+    `uvm_info("VSEQ", "=== Starting multichannel test ===", UVM_LOW)
+
+    // ---- Phase 1: Configure DUT via APB ----
+    configure_router();
+
+    // ---- Phase 2: Send traffic on all channels in parallel ----
+    send_parallel_traffic();
+
+    // ---- Phase 3: Reconfigure and send more traffic ----
+    reconfigure_priorities();
+    send_parallel_traffic();
+
+    // ---- Phase 4: Drain time ----
+    #1000;
+
+    `uvm_info("VSEQ", "=== Multichannel test complete ===", UVM_LOW)
+
+    if (starting_phase != null)
+      starting_phase.drop_objection(this);
+  endtask
+
+  //----------------------------------------------------------------------
+  // Phase 1: Configure all channels via APB
+  //----------------------------------------------------------------------
+  virtual task configure_router();
+    apb_write_seq wr_seq;
+
+    `uvm_info("VSEQ", "Configuring router via APB...", UVM_MEDIUM)
+
+    // Enable global routing
+    wr_seq = apb_write_seq::type_id::create("wr_global");
+    wr_seq.addr = 12'h000;
+    wr_seq.data = 32'h0000_0001;  // global_enable=1, arb_mode=RR
+    wr_seq.start(p_sequencer.apb_seqr);
+
+    // Enable each channel
+    for (int ch = 0; ch &lt; 4; ch++) begin
+      wr_seq = apb_write_seq::type_id::create($sformatf("wr_ch%0d", ch));
+      wr_seq.addr = 12'h010 + (ch * 12'h020);  // Channel enable register
+      wr_seq.data = 32'h0000_0001;              // enable=1
+      wr_seq.start(p_sequencer.apb_seqr);
+    end
+
+    `uvm_info("VSEQ", "Router configured", UVM_MEDIUM)
+  endtask
+
+  //----------------------------------------------------------------------
+  // Phase 2: Parallel traffic on all channels
+  //----------------------------------------------------------------------
+  virtual task send_parallel_traffic();
+    `uvm_info("VSEQ", "Sending parallel traffic on all channels...", UVM_MEDIUM)
+
+    fork
+      begin : ch0_traffic
+        if (p_sequencer.pkt_seqr[0] != null) begin
+          pkt_burst_seq seq0 = pkt_burst_seq::type_id::create("seq0");
+          seq0.num_pkts = num_pkts_per_channel;
+          seq0.start(p_sequencer.pkt_seqr[0]);
+        end
+      end
+
+      begin : ch1_traffic
+        if (p_sequencer.pkt_seqr[1] != null) begin
+          pkt_burst_seq seq1 = pkt_burst_seq::type_id::create("seq1");
+          seq1.num_pkts = num_pkts_per_channel;
+          seq1.start(p_sequencer.pkt_seqr[1]);
+        end
+      end
+
+      begin : ch2_traffic
+        if (p_sequencer.pkt_seqr[2] != null) begin
+          pkt_burst_seq seq2 = pkt_burst_seq::type_id::create("seq2");
+          seq2.num_pkts = num_pkts_per_channel;
+          seq2.start(p_sequencer.pkt_seqr[2]);
+        end
+      end
+
+      begin : ch3_traffic
+        if (p_sequencer.pkt_seqr[3] != null) begin
+          pkt_burst_seq seq3 = pkt_burst_seq::type_id::create("seq3");
+          seq3.num_pkts = num_pkts_per_channel;
+          seq3.start(p_sequencer.pkt_seqr[3]);
+        end
+      end
+    join
+
+    `uvm_info("VSEQ", "All channels done", UVM_MEDIUM)
+  endtask
+
+  //----------------------------------------------------------------------
+  // Phase 3: Reconfigure priorities mid-test
+  //----------------------------------------------------------------------
+  virtual task reconfigure_priorities();
+    apb_write_seq wr_seq;
+
+    `uvm_info("VSEQ", "Reconfiguring priorities...", UVM_MEDIUM)
+
+    // Switch to priority-based arbitration
+    wr_seq = apb_write_seq::type_id::create("wr_arb_mode");
+    wr_seq.addr = 12'h000;
+    wr_seq.data = 32'h0000_0003;  // global_enable=1, arb_mode=priority
+    wr_seq.start(p_sequencer.apb_seqr);
+
+    // Set channel priorities: ch0=highest(0), ch3=lowest(3)
+    for (int ch = 0; ch &lt; 4; ch++) begin
+      wr_seq = apb_write_seq::type_id::create($sformatf("wr_pri_%0d", ch));
+      wr_seq.addr = 12'h014 + (ch * 12'h020);
+      wr_seq.data = ch;  // Priority = channel number
+      wr_seq.start(p_sequencer.apb_seqr);
+    end
+
+    `uvm_info("VSEQ", "Priorities reconfigured", UVM_MEDIUM)
+  endtask
+endclass</code></pre>
+
+<!-- Section 10.7 -->
+<h2>10.7 Coordinating APB Configuration with Packet Traffic</h2>
+
+<p>This is the most common coordination challenge. The golden rule:</p>
+
+<blockquote>
+  <p><strong>Never start packet traffic until the APB configuration is confirmed.</strong></p>
+</blockquote>
+
+<h3>Wrong approach (race condition):</h3>
+
+<pre><code>fork
+  configure_via_apb();     // Takes 10 APB cycles
+  send_packets();          // Starts immediately!
+join</code></pre>
+
+<p>Packets start before configuration is complete. The DUT may drop them or
+route them incorrectly.</p>
+
+<h3>Correct approach (sequential dependency):</h3>
+
+<pre><code>// Configure first, then start traffic
+configure_via_apb();       // Blocking: returns when all APB writes done
+send_packets();            // Only starts after config is complete</code></pre>
+
+<h3>Correct approach with partial overlap:</h3>
+
+<pre><code>uvm_event config_done = new("config_done");
+
+fork
+  begin
+    configure_via_apb();
+    config_done.trigger();     // Signal completion
+    // Continue with more APB activity if needed
+  end
+  begin
+    config_done.wait_trigger();  // Wait for config
+    send_packets();              // Now safe to start
+  end
+join</code></pre>
+
+<!-- Section 10.8 -->
+<h2>10.8 Multi-Agent Topology</h2>
+
+<div class="diagram-container">
+  <img src="images/virtual-sequence-topology.svg" alt="Multi-agent topology diagram showing virtual sequencer, agents, scoreboard, and DUT">
+  <div class="diagram-caption">Complete multi-agent topology: virtual sequence orchestrates all agents; monitors feed scoreboard and coverage</div>
+</div>
+
+<!-- Section 10.9 - PREDICT -->
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: What Goes Wrong If You Configure Registers AFTER Starting Packet Traffic?</div>
+  <div class="predict-content">
+    <p><strong>Question:</strong> A test starts packet traffic on all channels, <em>then</em> configures
+    the routing table and channel enables via APB. What happens?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Several things go wrong simultaneously:</p>
+
+        <ol>
+          <li><strong>Channels not enabled:</strong> Until the APB writes enable each channel, the
+          DUT&rsquo;s <code>in_ready</code> signal is deasserted. The driver waits in
+          <code>wait_for_ready()</code> forever (or until the channel is eventually enabled).
+          If the channel never gets enabled, the simulation hangs.</li>
+          <li><strong>Global enable not set:</strong> With <code>global_enable = 0</code> (reset default), no
+          channel accepts data. All four drivers block simultaneously.</li>
+          <li><strong>Wrong routing:</strong> If routing destinations are at their reset values (all
+          zeros), every packet routes to channel 0 regardless of its destination
+          address.</li>
+          <li><strong>Scoreboard confusion:</strong> The reference model uses the routing configuration
+          to predict outputs. If the scoreboard sees packets routed under the
+          <em>default</em> configuration but predicts using the <em>intended</em> configuration,
+          every comparison will fail.</li>
+          <li><strong>Priority arbitration:</strong> Without priority configuration, all channels
+          have priority 0 (same level). If the test expects priority-based behavior,
+          results will be non-deterministic under round-robin default.</li>
+        </ol>
+
+        <p><strong>Bottom line:</strong> Always configure before driving traffic. The virtual sequence
+        pattern makes this easy by enforcing ordering.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 10.10 - Exercise 1 -->
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise 1: Write a Virtual Sequence That Configures Channels Then Sends Traffic</div>
+  <div class="exercise-content">
+    <p><strong>Your task:</strong> Write a virtual sequence called <code>pkt_config_then_traffic_vseq</code>
+    that:</p>
+
+    <ol>
+      <li>Enables only channels 0 and 2 via APB (leaves 1 and 3 disabled)</li>
+      <li>Sets routing mode to priority-based</li>
+      <li>Sets channel 0 priority to HIGH (1), channel 2 priority to LOW (3)</li>
+      <li>Sends 30 packets on channel 0 and 30 packets on channel 2 simultaneously</li>
+      <li>Verifies that channel 0 gets preferential treatment (by checking packet counts)</li>
+    </ol>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+        <pre><code>class pkt_config_then_traffic_vseq extends uvm_sequence;
+  `uvm_object_utils(pkt_config_then_traffic_vseq)
+  `uvm_declare_p_sequencer(pkt_router_virtual_seqr)
+
+  function new(string name = "pkt_config_then_traffic_vseq");
+    super.new(name);
+  endfunction
+
+  virtual task body();
+    if (starting_phase != null)
+      starting_phase.raise_objection(this);
+
+    // ---- Step 1: Enable global + channels 0 and 2 only ----
+    apb_write(12'h000, 32'h0000_0003);  // global_enable=1, arb_mode=priority
+
+    apb_write(12'h010, 32'h0000_0001);  // ch0 enable
+    apb_write(12'h030, 32'h0000_0000);  // ch1 DISABLED
+    apb_write(12'h050, 32'h0000_0001);  // ch2 enable
+    apb_write(12'h070, 32'h0000_0000);  // ch3 DISABLED
+
+    // ---- Step 2: Set priorities ----
+    apb_write(12'h014, 32'h0000_0001);  // ch0 priority = 1 (high)
+    apb_write(12'h054, 32'h0000_0003);  // ch2 priority = 3 (low)
+
+    `uvm_info("VSEQ", "Configuration complete -- starting traffic", UVM_LOW)
+
+    // ---- Step 3: Parallel traffic on ch0 and ch2 ----
+    fork
+      begin
+        pkt_burst_seq seq0 = pkt_burst_seq::type_id::create("seq0");
+        seq0.num_pkts = 30;
+        seq0.start(p_sequencer.pkt_seqr[0]);
+      end
+      begin
+        pkt_burst_seq seq2 = pkt_burst_seq::type_id::create("seq2");
+        seq2.num_pkts = 30;
+        seq2.start(p_sequencer.pkt_seqr[2]);
+      end
+    join
+
+    // ---- Step 4: Drain time ----
+    #500;
+
+    `uvm_info("VSEQ", "Test complete", UVM_LOW)
+
+    if (starting_phase != null)
+      starting_phase.drop_objection(this);
+  endtask
+
+  // Utility: APB single write
+  virtual task apb_write(bit [11:0] addr, bit [31:0] data);
+    apb_write_seq wr = apb_write_seq::type_id::create("wr");
+    wr.addr = addr;
+    wr.data = data;
+    wr.start(p_sequencer.apb_seqr);
+  endtask
+endclass</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 10.11 - Exercise 2 -->
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise 2: Add Synchronization Between Two Channel Sequences</div>
+  <div class="exercise-content">
+    <p><strong>Your task:</strong> Write a virtual sequence where channel 0 sends 10 packets, then
+    <em>signals</em> channel 1 to start its 10 packets. After channel 1 finishes, channel
+    0 sends 10 more. Use a <code>uvm_event</code> for synchronization.</p>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+        <pre><code>class pkt_synchronized_vseq extends uvm_sequence;
+  `uvm_object_utils(pkt_synchronized_vseq)
+  `uvm_declare_p_sequencer(pkt_router_virtual_seqr)
+
+  function new(string name = "pkt_synchronized_vseq");
+    super.new(name);
+  endfunction
+
+  virtual task body();
+    uvm_event ch0_phase1_done = new("ch0_phase1_done");
+    uvm_event ch1_done        = new("ch1_done");
+
+    if (starting_phase != null)
+      starting_phase.raise_objection(this);
+
+    // Assume router is already configured
+
+    fork
+      // ---- Channel 0 thread ----
+      begin
+        pkt_burst_seq seq0a, seq0b;
+
+        // Phase 1: Send 10 packets
+        seq0a = pkt_burst_seq::type_id::create("seq0a");
+        seq0a.num_pkts = 10;
+        seq0a.start(p_sequencer.pkt_seqr[0]);
+        `uvm_info("VSEQ", "Ch0 phase 1 complete -- signaling ch1", UVM_MEDIUM)
+        ch0_phase1_done.trigger();
+
+        // Wait for channel 1 to finish
+        ch1_done.wait_trigger();
+
+        // Phase 2: Send 10 more packets
+        seq0b = pkt_burst_seq::type_id::create("seq0b");
+        seq0b.num_pkts = 10;
+        seq0b.start(p_sequencer.pkt_seqr[0]);
+        `uvm_info("VSEQ", "Ch0 phase 2 complete", UVM_MEDIUM)
+      end
+
+      // ---- Channel 1 thread ----
+      begin
+        pkt_burst_seq seq1;
+
+        // Wait for channel 0 to finish phase 1
+        ch0_phase1_done.wait_trigger();
+        `uvm_info("VSEQ", "Ch1 starting after ch0 signal", UVM_MEDIUM)
+
+        seq1 = pkt_burst_seq::type_id::create("seq1");
+        seq1.num_pkts = 10;
+        seq1.start(p_sequencer.pkt_seqr[1]);
+
+        `uvm_info("VSEQ", "Ch1 complete -- signaling ch0", UVM_MEDIUM)
+        ch1_done.trigger();
+      end
+    join
+
+    #200;  // Drain
+
+    if (starting_phase != null)
+      starting_phase.drop_objection(this);
+  endtask
+endclass</code></pre>
+
+        <p>This produces the timing pattern:</p>
+
+        <div class="diagram-container">
+          <svg viewBox="0 0 560 150" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+            <defs>
+              <marker id="arrow10d" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+            </defs>
+            <!-- Time axis -->
+            <text x="10" y="16" fill="#656d76" font-size="11">Time</text>
+            <line x1="42" y1="12" x2="540" y2="12" stroke="#d0d7de" stroke-width="1" marker-end="url(#arrow10d)"/>
+            <!-- Ch0 -->
+            <text x="10" y="50" fill="#1f2328" font-weight="600">Ch0:</text>
+            <rect x="60" y="36" width="140" height="26" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+            <text x="130" y="54" fill="#1f2328" text-anchor="middle" font-size="11">10 pkts</text>
+            <rect x="360" y="36" width="140" height="26" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+            <text x="430" y="54" fill="#1f2328" text-anchor="middle" font-size="11">10 pkts</text>
+            <!-- Ch1 -->
+            <text x="10" y="100" fill="#1f2328" font-weight="600">Ch1:</text>
+            <rect x="210" y="84" width="140" height="26" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+            <text x="280" y="102" fill="#1f2328" text-anchor="middle" font-size="11">10 pkts</text>
+            <!-- Event arrows -->
+            <line x1="200" y1="62" x2="200" y2="80" stroke="#f0883e" stroke-width="1.5" marker-end="url(#arrow10d)"/>
+            <text x="200" y="130" fill="#f0883e" text-anchor="middle" font-size="10">ch0_phase1_done</text>
+            <text x="200" y="142" fill="#656d76" text-anchor="middle" font-size="9">(event)</text>
+            <line x1="350" y1="110" x2="350" y2="66" stroke="#f0883e" stroke-width="1.5" marker-end="url(#arrow10d)"/>
+            <text x="350" y="130" fill="#f0883e" text-anchor="middle" font-size="10">ch1_done</text>
+            <text x="350" y="142" fill="#656d76" text-anchor="middle" font-size="9">(event)</text>
+          </svg>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 10.12 -->
+<h2>10.12 Debugging Scenario: &ldquo;Virtual Sequence Compiles but Sequencer Handles Are Null&rdquo;</h2>
+
+<p>You write a virtual sequence, start it on the virtual sequencer, and immediately
+get a null-pointer crash when the sub-sequence calls <code>start()</code>.</p>
+
+<h3>Root cause analysis</h3>
+
+<p><strong>Cause 1: Handle never assigned in connect_phase</strong></p>
+
+<p>The environment&rsquo;s <code>connect_phase</code> assigns handles:</p>
+
+<pre><code>m_vseqr.pkt_seqr[i] = m_pkt_agents[i].m_sequencer;</code></pre>
+
+<p>If this line is missing or guarded by a wrong condition, the handle stays null.</p>
+
+<p><strong>Fix:</strong> Add assertions in the virtual sequencer:</p>
+
+<pre><code>function void end_of_elaboration_phase(uvm_phase phase);
+  foreach (pkt_seqr[i]) begin
+    if (pkt_seqr[i] == null)
+      `uvm_warning("VSEQR", $sformatf("pkt_seqr[%0d] is null", i))
+  end
+endfunction</code></pre>
+
+<p><strong>Cause 2: Agent is passive (no sequencer created)</strong></p>
+
+<p>Passive agents do not create sequencers. If the virtual sequence tries to
+start a sub-sequence on a passive agent&rsquo;s sequencer, it is null.</p>
+
+<p><strong>Fix:</strong> Check before starting:</p>
+
+<pre><code>if (p_sequencer.pkt_seqr[i] != null) begin
+  seq.start(p_sequencer.pkt_seqr[i]);
+end else begin
+  `uvm_warning("VSEQ", $sformatf("Channel %0d is passive -- skipping", i))
+end</code></pre>
+
+<p><strong>Cause 3: Array not sized</strong></p>
+
+<p>The <code>pkt_seqr[]</code> array might not have been sized in <code>connect_phase</code>:</p>
+
+<pre><code>m_vseqr.pkt_seqr = new[m_cfg.num_channels];  // Don't forget this!</code></pre>
+
+<p>Without this line, <code>pkt_seqr</code> is a zero-length array, and indexing into it
+causes an out-of-bounds error.</p>
+
+<!-- Section 10.13 -->
+<h2>10.13 Debugging Scenario: &ldquo;Race Condition Between Config and Data Sequences&rdquo;</h2>
+
+<p>The test sometimes passes and sometimes fails. When it fails, the scoreboard
+reports mismatches or unexpected packets.</p>
+
+<h3>Diagnosis</h3>
+
+<p>This is almost always a timing race between APB configuration and packet
+traffic. The virtual sequence uses <code>fork...join</code> without proper ordering:</p>
+
+<pre><code>// BUG: fork without synchronization
+fork
+  configure_via_apb();    // Takes N cycles
+  send_packets();         // Starts immediately!
+join</code></pre>
+
+<h3>Symptoms</h3>
+<ul>
+  <li>Packets sent before <code>global_enable</code> is set are dropped</li>
+  <li>Packets sent before channel enable are dropped or trigger errors</li>
+  <li>Routing uses default (all-zeros) table instead of configured table</li>
+  <li>Scoreboard predictions use final config but DUT used intermediate state</li>
+</ul>
+
+<h3>Fix</h3>
+
+<p>Use sequential ordering or explicit synchronization:</p>
+
+<pre><code>// Option A: Sequential (simplest)
+configure_via_apb();
+send_packets();
+
+// Option B: Event-based (allows overlap of independent operations)
+uvm_event cfg_done = new("cfg_done");
+fork
+  begin configure_via_apb(); cfg_done.trigger(); end
+  begin cfg_done.wait_trigger(); send_packets(); end
+join
+
+// Option C: Read-back verification (most robust)
+configure_via_apb();
+verify_config_applied();  // Read back registers to confirm
+send_packets();</code></pre>
+
+<p>Option C is the most robust: after writing configuration, read it back to
+confirm the DUT accepted it before proceeding.</p>
+
+<!-- Section 10.14 -->
+<h2>10.14 Common Misunderstandings</h2>
+
+<h3>Virtual sequence vs regular sequence</h3>
+
+<table>
+  <thead>
+    <tr><th>Aspect</th><th>Regular Sequence</th><th>Virtual Sequence</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Runs on</td><td>Agent&rsquo;s sequencer</td><td>Virtual sequencer</td></tr>
+    <tr><td>Drives</td><td>One interface</td><td>No interface directly</td></tr>
+    <tr><td>Starts sub-sequences on</td><td><code>m_sequencer</code> (same sequencer)</td><td><code>p_sequencer.sub_seqr</code> (different sequencers)</td></tr>
+    <tr><td>Transaction type</td><td>Parameterized to one type</td><td>Typically unparameterized</td></tr>
+    <tr><td>Use case</td><td>Single-agent stimulus</td><td>Multi-agent coordination</td></tr>
+  </tbody>
+</table>
+
+<h3>p_sequencer vs m_sequencer</h3>
+
+<table>
+  <thead>
+    <tr><th>Handle</th><th>Type</th><th>How to get it</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>m_sequencer</code></td><td><code>uvm_sequencer_base</code> (untyped)</td><td>Automatically set when <code>start()</code> is called</td></tr>
+    <tr><td><code>p_sequencer</code></td><td>Your sequencer type (typed)</td><td>Requires <code>uvm_declare_p_sequencer(type)</code></td></tr>
+  </tbody>
+</table>
+
+<p><strong>When to use p_sequencer:</strong> When you need access to sequencer-specific fields
+(like sub-sequencer handles in the virtual sequencer).</p>
+
+<pre><code>`uvm_declare_p_sequencer(pkt_router_virtual_seqr)
+
+// Now p_sequencer is typed -- you can access:
+p_sequencer.pkt_seqr[0]   // Packet sequencer for channel 0
+p_sequencer.apb_seqr      // APB sequencer</code></pre>
+
+<p><strong>Without p_sequencer:</strong> You would need to cast m_sequencer manually:</p>
+
+<pre><code>pkt_router_virtual_seqr vseqr;
+$cast(vseqr, m_sequencer);
+vseqr.pkt_seqr[0]...</code></pre>
+
+<h3>The virtual sequencer does NOT need a driver</h3>
+
+<p>A virtual sequencer has no <code>seq_item_port</code>, no <code>seq_item_export</code>, and no
+driver connection. It is purely a container for handles. Do not try to
+connect it to a driver &mdash; that is the sub-sequencers&rsquo; job.</p>
+
+<h3>Starting virtual sequences from the test</h3>
+
+<pre><code>class my_test extends uvm_test;
+  virtual task run_phase(uvm_phase phase);
+    pkt_router_multichannel_vseq vseq;
+    phase.raise_objection(this);
+
+    vseq = pkt_router_multichannel_vseq::type_id::create("vseq");
+    vseq.start(m_env.m_vseqr);   // Start on the virtual sequencer
+
+    phase.drop_objection(this);
+  endtask
+endclass</code></pre>
+
+<!-- Section 10.15 - Checkpoint Quiz -->
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> Why does the virtual sequencer extend <code>uvm_sequencer</code> (no type
+    parameter) instead of <code>uvm_sequencer #(pkt_seq_item)</code>?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> It is a limitation of the UVM library</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> The virtual sequencer does not produce any specific transaction type; it is just a container for handles to sub-sequencers of different types</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Parameterizing it would make the code more complex without any benefit</div>
+    </div>
+    <div class="quiz-explanation">
+      The virtual sequencer does not produce any specific transaction type. It
+      is just a container for handles to sub-sequencers, each of which may have
+      a different transaction type (<code>pkt_seq_item</code>, <code>apb_item</code>, etc.). Using
+      a parameterized type would unnecessarily restrict it to one transaction type.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> What is the difference between <code>fork...join</code> and <code>fork...join_any</code>
+    in a virtual sequence, and when would you use each?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="true"><span class="option-letter">a</span> <code>fork...join</code> waits for ALL threads (most common); <code>fork...join_any</code> waits for the FIRST thread to complete (for early termination or error detection)</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> They are interchangeable; the choice is purely stylistic</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> <code>fork...join_any</code> cancels all other threads automatically</div>
+    </div>
+    <div class="quiz-explanation">
+      <ul>
+        <li><code>fork...join</code>: Waits for ALL threads to complete. Use when all channels
+        must finish before the test continues (most common).</li>
+        <li><code>fork...join_any</code>: Waits for the FIRST thread to complete, then continues.
+        Other threads keep running. Use when you want to detect the first channel
+        to finish (e.g., for error detection or early termination).</li>
+        <li><code>fork...join_none</code>: Does not wait at all &mdash; all threads run in background.
+        Use for fire-and-forget (rare in virtual sequences).</li>
+      </ul>
+      <p>After <code>join_any</code> or <code>join_none</code>, use <code>disable fork</code> to kill remaining threads
+      if needed.</p>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> A virtual sequence needs to access the environment configuration
+    object. How should it get it?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Pass it through the constructor</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> Through <code>uvm_config_db</code>, using the sequencer&rsquo;s context (in <code>pre_body()</code> or <code>body()</code>)</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Access it directly from the environment handle</div>
+    </div>
+    <div class="quiz-explanation">
+      Through <code>uvm_config_db</code>, using the sequencer&rsquo;s context:
+      <pre><code>pkt_router_env_cfg cfg;
+if (!uvm_config_db#(pkt_router_env_cfg)::get(
+    p_sequencer, "", "env_cfg", cfg))
+  `uvm_fatal("VSEQ", "Config not found")</code></pre>
+      <p>Do NOT try to pass it through the constructor &mdash; sequences are created before
+      they are started, and config context is only available after start.</p>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> You have 4 packet channels. Channel 3 is passive (output monitoring
+    only). The virtual sequence tries to start traffic on all 4. What happens?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> The passive channel silently ignores the traffic</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> <code>p_sequencer.pkt_seqr[3]</code> is null, and the simulation crashes with a null-pointer error unless you check for null first</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> UVM automatically skips passive channels</div>
+    </div>
+    <div class="quiz-explanation">
+      <code>p_sequencer.pkt_seqr[3]</code> will be null because passive agents do not create
+      sequencers. If the virtual sequence does not check for null before calling
+      <code>seq.start(p_sequencer.pkt_seqr[3])</code>, the simulation crashes. Always guard
+      sub-sequence starts with a null check, or use the configuration object to know
+      which channels are active.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> Why is it important to have a drain time after the virtual sequence
+    finishes sending traffic?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> To allow the UVM phases to complete in the correct order</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> The DUT has internal pipeline stages; without drain time, output monitors may miss packets still in the pipeline, causing false &ldquo;leftover expected&rdquo; errors</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> It is a best practice but not strictly necessary</div>
+    </div>
+    <div class="quiz-explanation">
+      The DUT has internal pipeline stages and FIFOs. When the last packet enters
+      the DUT input, it still needs time to pass through the RX state machine,
+      be routed through the internal FIFO, and be transmitted on the output channel.
+      If the test ends immediately after the last <code>finish_item()</code>, output-side monitors
+      may miss packets still in the pipeline. The drain time should be at least
+      <code>MAX_PKT_LEN * pipeline_stages * CLK_PERIOD</code> to ensure all packets fully exit the DUT.
+    </div>
+  </div>
+</div>
+
+<!-- Section 10.16 -->
+<h2>10.16 Next-Step Extension</h2>
+
+<ol>
+  <li><strong>Dynamic channel reconfiguration:</strong> Write a virtual sequence that enables
+  and disables channels during active traffic, verifying that the DUT handles
+  the transitions gracefully.</li>
+  <li><strong>Error injection coordination:</strong> Create a scenario where one channel
+  sends CRC-error packets while another channel sends valid packets. Verify
+  that errors on one channel do not affect the other.</li>
+  <li><strong>Register polling:</strong> Write a virtual sequence that periodically reads
+  the DUT&rsquo;s status and packet count registers via APB while traffic is
+  active, verifying they update correctly.</li>
+  <li><strong>Constrained-random virtual sequences:</strong> Randomize the number of channels,
+  the traffic volume per channel, and the configuration parameters. Use
+  constraints to ensure the scenario is valid but varied across seeds.</li>
+</ol>
+
+<blockquote>
+  <p><strong>Congratulations!</strong> You have completed the core UVM tutorial. You now
+  understand the complete verification flow: from transaction modeling
+  (sequence items) through agents, TLM communication, scoreboards, functional
+  coverage, and multi-agent orchestration with virtual sequences. The packet
+  router testbench you have studied is a real-world architecture that scales
+  from block-level to subsystem-level verification.</p>
+
+  <p><strong>Where to go from here:</strong></p>
+  <ul>
+    <li>Build and run the testbench against the RTL in simulation</li>
+    <li>Add new test scenarios using the virtual sequence framework</li>
+    <li>Explore UVM register testing with the RAL model</li>
+    <li>Investigate advanced topics: callbacks, factory overrides, phases</li>
+  </ul>
+</blockquote>
+
+<!-- Bottom nav -->
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-9" onclick="UVMTutorial.navigateToLesson(9);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn" href="#lesson-11" onclick="UVMTutorial.navigateToLesson(11);return false">Next &rarr;</a>
+</div>

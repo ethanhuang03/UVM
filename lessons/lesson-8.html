@@ -1,0 +1,987 @@
+<!-- Lesson 8 content -->
+<h1>Lesson 8: Scoreboards and Reference Models &mdash; Automated Checking</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 45-60 minutes</span>
+  <span><strong>Prerequisites:</strong> Lessons 1-7 (Sequences, TLM Communication)</span>
+</div>
+
+<blockquote>
+  <p><strong>Where we are:</strong> You know how to generate stimulus (sequences), drive it into
+  the DUT (drivers), observe the results (monitors), and transport transactions
+  between components (TLM). Now comes the most critical question in verification:
+  <em>&ldquo;Did the DUT do the right thing?&rdquo;</em> That is the scoreboard&rsquo;s job.</p>
+</blockquote>
+
+<!-- Section 8.1 -->
+<h2>8.1 Why Scoreboards Matter</h2>
+
+<p>Without a scoreboard, your testbench is just an expensive waveform viewer. You
+are generating stimulus and hoping someone will <em>manually</em> check the output.
+That does not scale.</p>
+
+<p>A scoreboard provides <strong>automated, self-checking verification</strong>:</p>
+
+<div class="diagram-container">
+  <img src="images/scoreboard-pattern.svg" alt="Scoreboard pattern: input monitor and output monitor feed into compare logic">
+  <div class="diagram-caption">Scoreboard architecture: reference model predicts expected output, then compares against actual</div>
+</div>
+
+<p>The scoreboard sees the same inputs the DUT sees, predicts what the output
+<em>should</em> be, and compares that prediction against what actually comes out.</p>
+
+<!-- Section 8.2 -->
+<h2>8.2 Scoreboard Architecture Patterns</h2>
+
+<p>There are three common patterns. Choosing the right one depends on your DUT&rsquo;s
+complexity.</p>
+
+<h3>Pattern 1: Inline Scoreboard</h3>
+
+<p>The simplest approach. The <code>write()</code> function directly checks the transaction.</p>
+
+<pre><code>function void write(pkt_seq_item t);
+  if (t.has_crc_error)
+    `uvm_error("SB", "CRC error detected in output!")
+endfunction</code></pre>
+
+<p><strong>When to use:</strong> Trivial checks (e.g., &ldquo;output should never have errors&rdquo;).<br>
+<strong>When NOT to use:</strong> Anything requiring input-output correlation.</p>
+
+<h3>Pattern 2: FIFO-Based Scoreboard</h3>
+
+<p>The most common pattern. Input-side transactions are stored as &ldquo;expected&rdquo;;
+output-side transactions are compared against them.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 500 120" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow8a" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <text x="20" y="30" fill="#1f2328" font-weight="600">Input</text>
+    <line x1="62" y1="26" x2="108" y2="26" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow8a)"/>
+    <rect x="112" y="10" width="140" height="32" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="182" y="31" fill="#1f2328" text-anchor="middle">Expected FIFO</text>
+    <line x1="252" y1="26" x2="318" y2="55" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow8a)"/>
+
+    <text x="20" y="80" fill="#1f2328" font-weight="600">Output</text>
+    <line x1="70" y1="76" x2="108" y2="76" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow8a)"/>
+    <rect x="112" y="60" width="140" height="32" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="182" y="81" fill="#1f2328" text-anchor="middle">Actual FIFO</text>
+    <line x1="252" y1="76" x2="318" y2="60" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow8a)"/>
+
+    <rect x="322" y="38" width="100" height="36" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="2"/>
+    <text x="372" y="61" fill="#0969da" text-anchor="middle" font-weight="700">compare()</text>
+    <line x1="422" y1="56" x2="448" y2="56" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow8a)"/>
+    <text x="462" y="60" fill="#3ac16e" font-weight="700">PASS</text>
+    <text x="462" y="76" fill="#cf222e" font-weight="700">FAIL</text>
+  </svg>
+</div>
+
+<pre><code>class pkt_scoreboard extends uvm_component;
+  uvm_tlm_analysis_fifo #(pkt_seq_item) expected_fifo;
+  uvm_tlm_analysis_fifo #(pkt_seq_item) actual_fifo;
+
+  task run_phase(uvm_phase phase);
+    pkt_seq_item exp, act;
+    forever begin
+      expected_fifo.get(exp);
+      actual_fifo.get(act);
+      if (!exp.compare(act))
+        `uvm_error("SB", "MISMATCH")
+    end
+  endtask
+endclass</code></pre>
+
+<p><strong>When to use:</strong> DUT preserves transaction ordering (input N produces output N).<br>
+<strong>When NOT to use:</strong> Out-of-order or multi-path DUTs.</p>
+
+<h3>Pattern 3: Reference Model Scoreboard</h3>
+
+<p>A behavioral model of the DUT runs in parallel, consuming the same inputs
+and producing predicted outputs.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 130" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow8b" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <text x="20" y="60" fill="#1f2328" font-weight="600">Input</text>
+    <line x1="60" y1="56" x2="90" y2="56" stroke="#0969da" stroke-width="1.5"/>
+    <line x1="90" y1="30" x2="90" y2="90" stroke="#0969da" stroke-width="1.5"/>
+    <!-- Top path: DUT -->
+    <line x1="90" y1="30" x2="128" y2="30" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow8b)"/>
+    <rect x="132" y="14" width="80" height="32" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="172" y="35" fill="#1f2328" text-anchor="middle" font-weight="600">DUT</text>
+    <line x1="212" y1="30" x2="318" y2="30" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow8b)"/>
+    <text x="265" y="24" fill="#656d76" text-anchor="middle" font-size="10">Actual Output</text>
+    <!-- Bottom path: Ref Model -->
+    <line x1="90" y1="90" x2="128" y2="90" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow8b)"/>
+    <rect x="132" y="74" width="140" height="32" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="202" y="95" fill="#1f2328" text-anchor="middle">Reference Model</text>
+    <line x1="272" y1="90" x2="318" y2="90" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow8b)"/>
+    <text x="295" y="84" fill="#656d76" text-anchor="middle" font-size="10">Expected</text>
+    <!-- Merge into compare -->
+    <line x1="350" y1="30" x2="350" y2="90" stroke="#0969da" stroke-width="1.5"/>
+    <line x1="350" y1="60" x2="398" y2="60" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow8b)"/>
+    <rect x="402" y="42" width="100" height="36" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="2"/>
+    <text x="452" y="65" fill="#0969da" text-anchor="middle" font-weight="700">compare()</text>
+  </svg>
+</div>
+
+<pre><code>class pkt_ref_model extends uvm_component;
+  // Implements the routing algorithm in software
+  function pkt_seq_item predict(pkt_seq_item input_pkt);
+    pkt_seq_item expected;
+    expected = pkt_seq_item::type_id::create("expected");
+    expected.copy(input_pkt);
+    expected.dst_addr = compute_route(input_pkt);
+    return expected;
+  endfunction
+endclass</code></pre>
+
+<p><strong>When to use:</strong> Complex DUTs where the transformation is non-trivial.<br>
+<strong>When NOT to use:</strong> When the reference model would be as complex as the DUT
+itself (then you are just writing the DUT twice).</p>
+
+<!-- Section 8.3 -->
+<h2>8.3 When to Use FIFO-Based vs Subscriber-Based Scoreboards</h2>
+
+<table>
+  <thead>
+    <tr><th>Feature</th><th>FIFO-Based</th><th>Subscriber-Based</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>write()</code> processing</td><td>Buffers in FIFO, processes in <code>run_phase</code></td><td>Processes immediately in <code>write()</code></td></tr>
+    <tr><td>Can wait for matching transaction</td><td>Yes (<code>get()</code> blocks)</td><td>No (function, not task)</td></tr>
+    <tr><td>Handles ordering</td><td>Naturally (FIFO order)</td><td>Must manage manually</td></tr>
+    <tr><td>Complexity</td><td>More code, more robust</td><td>Simpler, but limited</td></tr>
+    <tr><td>Best for</td><td>Input/output comparison</td><td>Simple checks, statistics</td></tr>
+  </tbody>
+</table>
+
+<p><strong>Rule of thumb:</strong> If you need to match an input transaction with its
+corresponding output, use FIFOs. If you just need to inspect each transaction
+independently, use a subscriber.</p>
+
+<!-- Section 8.4 -->
+<h2>8.4 Ordering Challenges: Matching Expected vs Actual</h2>
+
+<p>The fundamental challenge in scoreboard design is: <em>how do you match an
+expected transaction with its actual counterpart?</em></p>
+
+<h3>Case 1: Strict ordering (easy)</h3>
+
+<p>If the DUT guarantees that output order matches input order, just use FIFO
+order:</p>
+
+<pre><code>expected_fifo.get(exp);   // Get oldest expected
+actual_fifo.get(act);     // Get oldest actual
+compare(exp, act);        // They should match</code></pre>
+
+<h3>Case 2: Per-channel ordering</h3>
+
+<p>Our packet router has multiple channels. Within each channel, ordering is
+preserved, but packets on different channels can arrive in any order relative
+to each other.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 140" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow8c" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- Channel 0 -->
+    <text x="10" y="25" fill="#0969da" font-weight="600">Channel 0:</text>
+    <rect x="100" y="10" width="60" height="24" rx="4" fill="#f8f9fa" stroke="#0969da" stroke-width="1"/>
+    <text x="130" y="27" fill="#1f2328" text-anchor="middle" font-size="11">pkt_A</text>
+    <line x1="160" y1="22" x2="178" y2="22" stroke="#0969da" stroke-width="1" marker-end="url(#arrow8c)"/>
+    <rect x="182" y="10" width="60" height="24" rx="4" fill="#f8f9fa" stroke="#0969da" stroke-width="1"/>
+    <text x="212" y="27" fill="#1f2328" text-anchor="middle" font-size="11">pkt_B</text>
+    <line x1="242" y1="22" x2="260" y2="22" stroke="#0969da" stroke-width="1" marker-end="url(#arrow8c)"/>
+    <rect x="264" y="10" width="60" height="24" rx="4" fill="#f8f9fa" stroke="#0969da" stroke-width="1"/>
+    <text x="294" y="27" fill="#1f2328" text-anchor="middle" font-size="11">pkt_C</text>
+    <text x="340" y="27" fill="#656d76" font-size="10">(order preserved)</text>
+    <!-- Channel 1 -->
+    <text x="10" y="60" fill="#0969da" font-weight="600">Channel 1:</text>
+    <rect x="100" y="45" width="60" height="24" rx="4" fill="#f8f9fa" stroke="#0969da" stroke-width="1"/>
+    <text x="130" y="62" fill="#1f2328" text-anchor="middle" font-size="11">pkt_X</text>
+    <line x1="160" y1="57" x2="178" y2="57" stroke="#0969da" stroke-width="1" marker-end="url(#arrow8c)"/>
+    <rect x="182" y="45" width="60" height="24" rx="4" fill="#f8f9fa" stroke="#0969da" stroke-width="1"/>
+    <text x="212" y="62" fill="#1f2328" text-anchor="middle" font-size="11">pkt_Y</text>
+    <text x="260" y="62" fill="#656d76" font-size="10">(order preserved)</text>
+    <!-- Separator -->
+    <line x1="10" y1="82" x2="540" y2="82" stroke="#d0d7de" stroke-width="1" stroke-dasharray="4,3"/>
+    <!-- Output -->
+    <text x="10" y="102" fill="#656d76" font-weight="600">Output:</text>
+    <rect x="80" y="90" width="50" height="22" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="105" y="105" fill="#1f2328" text-anchor="middle" font-size="10">pkt_X</text>
+    <rect x="140" y="90" width="50" height="22" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="165" y="105" fill="#1f2328" text-anchor="middle" font-size="10">pkt_A</text>
+    <rect x="200" y="90" width="50" height="22" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="225" y="105" fill="#1f2328" text-anchor="middle" font-size="10">pkt_Y</text>
+    <rect x="260" y="90" width="50" height="22" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="285" y="105" fill="#1f2328" text-anchor="middle" font-size="10">pkt_B</text>
+    <rect x="320" y="90" width="50" height="22" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="345" y="105" fill="#1f2328" text-anchor="middle" font-size="10">pkt_C</text>
+    <text x="390" y="105" fill="#656d76" font-size="10">(interleaved)</text>
+  </svg>
+</div>
+
+<p>Solution: <strong>one FIFO per channel</strong>.</p>
+
+<pre><code>uvm_tlm_analysis_fifo #(pkt_seq_item) expected_fifos[NUM_CHANNELS];
+uvm_tlm_analysis_fifo #(pkt_seq_item) actual_fifos[NUM_CHANNELS];</code></pre>
+
+<h3>Case 3: Fully out-of-order (hard)</h3>
+
+<p>If the DUT can reorder packets arbitrarily (e.g., a priority-based scheduler),
+you need an <strong>associative lookup</strong>:</p>
+
+<pre><code>pkt_seq_item expected_q[$];   // Queue of all expected packets
+
+function void check_actual(pkt_seq_item act);
+  foreach (expected_q[i]) begin
+    if (expected_q[i].src_addr == act.src_addr &amp;&amp;
+        expected_q[i].dst_addr == act.dst_addr &amp;&amp;
+        expected_q[i].payload.size() == act.payload.size()) begin
+      // Found a match -- compare details
+      if (!expected_q[i].compare(act))
+        `uvm_error("SB", "Mismatch on matched packet")
+      expected_q.delete(i);
+      return;
+    end
+  end
+  `uvm_error("SB", "Unexpected packet -- no match in expected queue")
+endfunction</code></pre>
+
+<!-- Section 8.5 -->
+<h2>8.5 Handling Out-of-Order Completion</h2>
+
+<p>For our multichannel packet router, packets enter on one channel and exit on a
+(potentially different) channel based on the routing table. The challenge:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 190" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow8d" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- Input section -->
+    <text x="10" y="18" fill="#0969da" font-weight="700" font-size="11">INPUT</text>
+    <text x="10" y="38" fill="#1f2328" font-weight="600">ch0:</text>
+    <text x="44" y="38" fill="#1f2328" font-size="11">pkt(dst=2), pkt(dst=3), pkt(dst=2)</text>
+    <text x="10" y="58" fill="#1f2328" font-weight="600">ch1:</text>
+    <text x="44" y="58" fill="#1f2328" font-size="11">pkt(dst=2), pkt(dst=0)</text>
+    <!-- Separator -->
+    <line x1="10" y1="74" x2="540" y2="74" stroke="#d0d7de" stroke-width="1" stroke-dasharray="4,3"/>
+    <!-- Output section -->
+    <text x="10" y="94" fill="#0969da" font-weight="700" font-size="11">OUTPUT</text>
+    <rect x="10" y="104" width="520" height="28" rx="4" fill="#eef6ff" stroke="#d0d7de" stroke-width="1"/>
+    <text x="20" y="123" fill="#1f2328" font-weight="600">ch2 gets:</text>
+    <text x="100" y="123" fill="#1f2328" font-size="11">pkt(from ch0), pkt(from ch0), pkt(from ch1)</text>
+    <text x="400" y="123" fill="#656d76" font-size="10">what order?</text>
+
+    <rect x="10" y="138" width="520" height="28" rx="4" fill="#eef6ff" stroke="#d0d7de" stroke-width="1"/>
+    <text x="20" y="157" fill="#1f2328" font-weight="600">ch3 gets:</text>
+    <text x="100" y="157" fill="#1f2328" font-size="11">pkt(from ch0)</text>
+
+    <rect x="10" y="172" width="520" height="28" rx="4" fill="#eef6ff" stroke="#d0d7de" stroke-width="1"/>
+    <text x="20" y="191" fill="#1f2328" font-weight="600">ch0 gets:</text>
+    <text x="100" y="191" fill="#1f2328" font-size="11">pkt(from ch1)</text>
+  </svg>
+</div>
+
+<h3>Strategy: Route-aware expected queues</h3>
+
+<pre><code>// Key: expected queue indexed by OUTPUT channel
+pkt_seq_item expected_q[NUM_CHANNELS][$];
+
+function void add_expected(pkt_seq_item pkt);
+  int out_ch = route_lookup(pkt.dst_addr);
+  expected_q[out_ch].push_back(pkt);
+endfunction
+
+function void check_actual(int channel, pkt_seq_item act);
+  if (expected_q[channel].size() == 0) begin
+    `uvm_error("SB", $sformatf("Unexpected packet on channel %0d", channel))
+    return;
+  end
+
+  // In-order within a channel:
+  pkt_seq_item exp = expected_q[channel].pop_front();
+  if (!exp.compare(act))
+    `uvm_error("SB", $sformatf("Mismatch on channel %0d", channel))
+endfunction</code></pre>
+
+<!-- Section 8.6 -->
+<h2>8.6 Code Walkthrough: Building pkt_scoreboard.sv</h2>
+
+<p>Here is a complete, production-quality scoreboard for our packet router.</p>
+
+<pre><code>//////////////////////////////////////////////////////////////////////////////
+// File: pkt_scoreboard.sv
+//
+// Scoreboard for the multichannel packet router.
+// Uses per-channel analysis FIFOs to handle multi-channel ordering.
+//////////////////////////////////////////////////////////////////////////////
+
+`uvm_analysis_imp_decl(_input)
+`uvm_analysis_imp_decl(_output)
+
+class pkt_scoreboard extends uvm_component;
+  `uvm_component_utils(pkt_scoreboard)
+
+  //--------------------------------------------------------------------------
+  // Configuration
+  //--------------------------------------------------------------------------
+  int unsigned num_channels = 4;
+
+  //--------------------------------------------------------------------------
+  // TLM Ports -- one pair per channel
+  //--------------------------------------------------------------------------
+  uvm_analysis_imp_input  #(pkt_seq_item, pkt_scoreboard) input_imp[];
+  uvm_analysis_imp_output #(pkt_seq_item, pkt_scoreboard) output_imp[];
+
+  //--------------------------------------------------------------------------
+  // Internal Storage
+  //--------------------------------------------------------------------------
+  pkt_seq_item expected_q[int][$];
+
+  // Counters for reporting
+  int unsigned match_count    = 0;
+  int unsigned mismatch_count = 0;
+  int unsigned drop_count     = 0;
+  int unsigned unexpected_count = 0;
+
+  //--------------------------------------------------------------------------
+  // Constructor
+  //--------------------------------------------------------------------------
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // Build Phase
+  //--------------------------------------------------------------------------
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+    void'(uvm_config_db#(int unsigned)::get(
+      this, "", "num_channels", num_channels));
+
+    input_imp  = new[num_channels];
+    output_imp = new[num_channels];
+
+    foreach (input_imp[i]) begin
+      input_imp[i] = new($sformatf("input_imp[%0d]", i), this);
+    end
+    foreach (output_imp[i]) begin
+      output_imp[i] = new($sformatf("output_imp[%0d]", i), this);
+    end
+
+    `uvm_info("SB", $sformatf("Scoreboard built: %0d channels", num_channels),
+              UVM_MEDIUM)
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // write_input -- Called when the input monitor observes a packet
+  //--------------------------------------------------------------------------
+  function void write_input(pkt_seq_item t);
+    pkt_seq_item expected;
+
+    if (t.has_crc_error) begin
+      `uvm_info("SB", {"Input packet has CRC error -- expecting DUT to drop: ",
+                t.convert2string()}, UVM_HIGH)
+      drop_count++;
+      return;
+    end
+
+    $cast(expected, t.clone());
+    int out_ch = route_predict(expected);
+
+    if (out_ch &lt; 0 || out_ch &gt;= num_channels) begin
+      `uvm_warning("SB", $sformatf(
+        "Predicted output channel %0d out of range -- packet will be dropped",
+        out_ch))
+      drop_count++;
+      return;
+    end
+
+    expected_q[out_ch].push_back(expected);
+    `uvm_info("SB", $sformatf("Expected pkt queued for output ch %0d: %s",
+              out_ch, expected.convert2string()), UVM_HIGH)
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // write_output -- Called when the output monitor observes a packet
+  //--------------------------------------------------------------------------
+  function void write_output(pkt_seq_item t);
+    pkt_seq_item actual;
+    $cast(actual, t.clone());
+
+    int ch = find_output_channel(actual);
+
+    if (!expected_q.exists(ch) || expected_q[ch].size() == 0) begin
+      `uvm_error("SB", $sformatf(
+        "UNEXPECTED packet on output ch %0d: %s", ch, actual.convert2string()))
+      unexpected_count++;
+      return;
+    end
+
+    pkt_seq_item exp = expected_q[ch].pop_front();
+
+    if (exp.compare(actual)) begin
+      match_count++;
+      `uvm_info("SB", $sformatf("MATCH on ch %0d: %s",
+                ch, actual.convert2string()), UVM_HIGH)
+    end else begin
+      mismatch_count++;
+      `uvm_error("SB", $sformatf(
+        "MISMATCH on ch %0d!\n  Expected: %s\n  Actual:   %s",
+        ch, exp.convert2string(), actual.convert2string()))
+    end
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // route_predict -- Reference model: predict output channel
+  //--------------------------------------------------------------------------
+  function int route_predict(pkt_seq_item pkt);
+    if (pkt.dst_addr &lt; num_channels)
+      return pkt.dst_addr;
+    else
+      return pkt.dst_addr % num_channels;
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // find_output_channel
+  //--------------------------------------------------------------------------
+  function int find_output_channel(pkt_seq_item pkt);
+    return pkt.dst_addr % num_channels;
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // Check Phase -- Verify no leftover expected packets
+  //--------------------------------------------------------------------------
+  function void check_phase(uvm_phase phase);
+    super.check_phase(phase);
+    int leftover = 0;
+
+    foreach (expected_q[ch]) begin
+      if (expected_q[ch].size() &gt; 0) begin
+        leftover += expected_q[ch].size();
+        `uvm_error("SB", $sformatf(
+          "Channel %0d has %0d leftover expected packets!",
+          ch, expected_q[ch].size()))
+        foreach (expected_q[ch][i]) begin
+          `uvm_info("SB", $sformatf("  Leftover[%0d]: %s",
+                    i, expected_q[ch][i].convert2string()), UVM_LOW)
+        end
+      end
+    end
+
+    if (leftover &gt; 0)
+      `uvm_error("SB", $sformatf(
+        "SCOREBOARD FAIL: %0d expected packets never appeared at output",
+        leftover))
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // Report Phase -- Print summary statistics
+  //--------------------------------------------------------------------------
+  function void report_phase(uvm_phase phase);
+    super.report_phase(phase);
+
+    `uvm_info("SB", $sformatf({"\n",
+      "============================================\n",
+      "  SCOREBOARD SUMMARY\n",
+      "============================================\n",
+      "  Matches:     %0d\n",
+      "  Mismatches:  %0d\n",
+      "  Drops (CRC): %0d\n",
+      "  Unexpected:  %0d\n",
+      "============================================"},
+      match_count, mismatch_count, drop_count, unexpected_count), UVM_LOW)
+
+    if (mismatch_count == 0 &amp;&amp; unexpected_count == 0)
+      `uvm_info("SB", "*** SCOREBOARD PASSED ***", UVM_LOW)
+    else
+      `uvm_error("SB", "*** SCOREBOARD FAILED ***")
+  endfunction
+
+endclass</code></pre>
+
+<h3>Key design decisions explained</h3>
+
+<ol>
+  <li><strong><code>uvm_analysis_imp_decl</code> for input/output:</strong> We need two <code>write()</code>
+  functions &mdash; one for input-side transactions, one for output-side. The
+  <code>_decl</code> macro creates suffixed imp types and method names.</li>
+  <li><strong>Clone on receive:</strong> We always clone the received transaction because the
+  monitor may reuse or modify the object after calling <code>write()</code>.</li>
+  <li><strong>Per-channel expected queues:</strong> Using <code>expected_q[int][$]</code> &mdash; an
+  associative array of queues indexed by output channel number &mdash; lets us
+  handle per-channel ordering without assuming a fixed channel count.</li>
+  <li><strong>Drop handling:</strong> CRC-error packets should be dropped by the DUT, so
+  they are not queued as expected.</li>
+  <li><strong>check_phase cleanup:</strong> After simulation ends, any remaining expected
+  packets indicate the DUT lost or failed to route some packets.</li>
+</ol>
+
+<!-- Section 8.7 -->
+<h2>8.7 Building a Reference Model for the Packet Router</h2>
+
+<p>The <code>route_predict()</code> function above is a minimal reference model. For a
+production router, you would expand it significantly:</p>
+
+<pre><code>class pkt_router_ref_model extends uvm_component;
+  `uvm_component_utils(pkt_router_ref_model)
+
+  // Mirror of DUT configuration registers
+  bit     channel_enable[int];
+  int     channel_priority[int];
+  int     routing_mode;
+  bit     global_enable;
+
+  // Statistics
+  int unsigned routed_count[int];
+  int unsigned dropped_count;
+
+  function int predict_output_channel(pkt_seq_item pkt);
+    // Check global enable
+    if (!global_enable) return -1;  // DUT disabled, packet dropped
+
+    // Determine output channel
+    int out_ch;
+    case (routing_mode)
+      0: out_ch = pkt.dst_addr % num_channels;         // Round-robin
+      1: out_ch = priority_route(pkt);                  // Priority-based
+      2: out_ch = pkt.dst_addr[($clog2(num_channels)-1):0];  // Direct
+      default: out_ch = -1;
+    endcase
+
+    // Check if output channel is enabled
+    if (out_ch &gt;= 0 &amp;&amp; !channel_enable[out_ch])
+      return -1;  // Destination disabled
+
+    return out_ch;
+  endfunction
+
+  // Update reference model when APB writes are observed
+  function void apply_config_write(int addr, int data);
+    case (addr)
+      'h000: begin global_enable = data[0]; routing_mode = data[1]; end
+      // ... per-channel config updates ...
+    endcase
+  endfunction
+endclass</code></pre>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall</div>
+  <div class="pitfall-content">
+    <p>The reference model should be written independently from the
+    RTL. Do NOT copy-paste the RTL logic into SystemVerilog &mdash; you will just
+    reproduce the same bugs. Instead, implement the reference model from the
+    <em>specification</em>, not the <em>implementation</em>.</p>
+  </div>
+</div>
+
+<!-- Section 8.8 - PREDICT -->
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: What Happens When Packet Routing Changes Mid-Test?</div>
+  <div class="predict-content">
+    <p><strong>Question:</strong> A test sequence configures the router for round-robin mode,
+    sends 50 packets, then reconfigures to priority mode and sends 50 more.
+    What challenges does this create for the scoreboard?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Several challenges arise:</p>
+
+        <ol>
+          <li><strong>Reference model must track configuration changes.</strong> The scoreboard&rsquo;s
+          <code>route_predict()</code> function must use the correct routing mode at the time
+          each packet was <em>sent</em>, not the current mode.</li>
+          <li><strong>In-flight packets.</strong> When the routing mode changes, there may be packets
+          already inside the DUT pipeline. These were routed under the <em>old</em> mode.
+          The reference model must account for pipeline depth.</li>
+          <li><strong>Configuration ordering.</strong> The APB write that changes the routing mode
+          must be observed by the reference model <em>before</em> subsequent packets are
+          predicted.</li>
+        </ol>
+
+        <p><strong>Solution:</strong> Have the reference model subscribe to the APB monitor&rsquo;s analysis
+        port. When it sees a register write, it updates its internal state. Packets
+        that arrive after the config write will be predicted with the new configuration.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 8.9 - Exercise 1 -->
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise 1: Add Error Counter Verification</div>
+  <div class="exercise-content">
+    <p><strong>Your task:</strong> Extend the scoreboard to verify the DUT&rsquo;s error counters.
+    After the test completes, read each channel&rsquo;s error count register and compare
+    it against the scoreboard&rsquo;s count of CRC errors sent to that channel.</p>
+
+    <h4>Requirements</h4>
+    <ul>
+      <li>Track the number of CRC-error packets sent per channel</li>
+      <li>In <code>check_phase</code>, compare against the DUT&rsquo;s error count registers</li>
+      <li>Report any discrepancy</li>
+    </ul>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+        <pre><code>// Add to pkt_scoreboard:
+
+// Track CRC errors per input channel
+int unsigned crc_errors_per_channel[int];
+
+function void write_input(pkt_seq_item t);
+  if (t.has_crc_error) begin
+    int ch = get_input_channel(t);
+    if (!crc_errors_per_channel.exists(ch))
+      crc_errors_per_channel[ch] = 0;
+    crc_errors_per_channel[ch]++;
+    drop_count++;
+    return;
+  end
+  // ... rest of normal processing ...
+endfunction
+
+function void check_phase(uvm_phase phase);
+  super.check_phase(phase);
+
+  // Verify error counters
+  foreach (crc_errors_per_channel[ch]) begin
+    uvm_status_e   status;
+    uvm_reg_data_t actual_count;
+
+    // Read the DUT's error count register via RAL
+    m_reg_model.error_count[ch].read(status, actual_count);
+
+    if (actual_count != crc_errors_per_channel[ch]) begin
+      `uvm_error("SB", $sformatf(
+        "Error count mismatch on ch %0d: DUT=%0d, expected=%0d",
+        ch, actual_count, crc_errors_per_channel[ch]))
+    end else begin
+      `uvm_info("SB", $sformatf(
+        "Error count verified on ch %0d: %0d errors",
+        ch, actual_count), UVM_MEDIUM)
+    end
+  end
+
+  // ... existing leftover check ...
+endfunction</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 8.10 - Exercise 2 -->
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise 2: Handle Out-of-Order Packets</div>
+  <div class="exercise-content">
+    <p><strong>Your task:</strong> Modify the scoreboard to handle a DUT that processes
+    high-priority packets before low-priority ones, even if the low-priority
+    packet arrived first on the same channel.</p>
+
+    <h4>Design hints</h4>
+    <ul>
+      <li>You cannot simply pop from the front of a FIFO</li>
+      <li>You need to search the expected queue for a matching priority</li>
+      <li>Use a flexible matching function</li>
+    </ul>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+        <pre><code>function void write_output(pkt_seq_item t);
+  pkt_seq_item actual;
+  $cast(actual, t.clone());
+
+  int ch = find_output_channel(actual);
+
+  if (!expected_q.exists(ch) || expected_q[ch].size() == 0) begin
+    `uvm_error("SB", $sformatf("UNEXPECTED on ch %0d", ch))
+    unexpected_count++;
+    return;
+  end
+
+  // Search for matching packet (priority-aware out-of-order)
+  int match_idx = -1;
+  foreach (expected_q[ch][i]) begin
+    if (packets_match_id(expected_q[ch][i], actual)) begin
+      match_idx = i;
+      break;
+    end
+  end
+
+  if (match_idx == -1) begin
+    `uvm_error("SB", $sformatf("No matching expected pkt on ch %0d for: %s",
+               ch, actual.convert2string()))
+    unexpected_count++;
+    return;
+  end
+
+  pkt_seq_item exp = expected_q[ch][match_idx];
+  expected_q[ch].delete(match_idx);
+
+  if (exp.compare(actual)) begin
+    match_count++;
+    `uvm_info("SB", $sformatf("MATCH (idx=%0d) on ch %0d",
+              match_idx, ch), UVM_HIGH)
+  end else begin
+    mismatch_count++;
+    `uvm_error("SB", $sformatf("MISMATCH on ch %0d", ch))
+  end
+endfunction
+
+// Match by src/dst/size -- payload content is compared in compare()
+function bit packets_match_id(pkt_seq_item a, pkt_seq_item b);
+  return (a.src_addr == b.src_addr &amp;&amp;
+          a.dst_addr == b.dst_addr &amp;&amp;
+          a.payload.size() == b.payload.size());
+endfunction</code></pre>
+
+        <div class="pitfall-section">
+          <div class="pitfall-header">&#9888;&#65039; Common Pitfall</div>
+          <div class="pitfall-content">
+            <p>Out-of-order matching requires a robust matching function. If
+            <code>packets_match_id()</code> is too loose, you may match the wrong packet. If too
+            strict, legitimate matches will be missed. Tune it based on your protocol.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 8.11 -->
+<h2>8.11 Debugging Scenario: &ldquo;Scoreboard Reports Mismatch but Packets Look Correct&rdquo;</h2>
+
+<p>You see a mismatch error. You print both packets and they look identical to
+your eyes. What is going on?</p>
+
+<h3>Common causes</h3>
+
+<p><strong>1. Field not included in compare()</strong></p>
+
+<p>The <code>do_compare()</code> function in <code>pkt_seq_item</code> may not compare all fields.
+Check the field macros &mdash; notice that <code>has_crc_error</code> and <code>crc</code> use
+<code>UVM_NOCOMPARE</code>:</p>
+
+<pre><code>`uvm_field_int(has_crc_error, UVM_ALL_ON | UVM_NOCOMPARE)
+`uvm_field_int(crc,           UVM_ALL_ON | UVM_NOCOMPARE)</code></pre>
+
+<p>But <code>do_compare()</code> <em>does</em> compare CRC when neither side has errors. If one
+side computed CRC differently, this can cause mismatches even though the
+&ldquo;important&rdquo; fields match.</p>
+
+<p><strong>2. Dynamic array content vs size</strong></p>
+
+<p>Two payloads may have the same size but different content. The <code>convert2string()</code>
+function might only print size, not content:</p>
+
+<pre><code>Expected: PKT: src=0x01 dst=0x02 len=10  &lt;-- same
+Actual:   PKT: src=0x01 dst=0x02 len=10  &lt;-- same
+                                           But payload[3] differs!</code></pre>
+
+<p><strong>Fix:</strong> Print the full payload in your error message:</p>
+
+<pre><code>`uvm_error("SB", $sformatf("Mismatch!\n  EXP: %p\n  ACT: %p", exp, actual))</code></pre>
+
+<p><strong>3. Stale reference (forgot to clone)</strong></p>
+
+<p>If you did not clone the transaction in <code>write()</code>, you may be comparing
+the <em>same object</em> at two different points in time. The monitor reuses its
+<code>observed_pkt</code> handle.</p>
+
+<p><strong>4. Endianness or bit-field alignment</strong></p>
+
+<p>The monitor reconstructs packets from bus beats. If byte ordering differs
+between the monitor and the expected model, fields can shift.</p>
+
+<!-- Section 8.12 -->
+<h2>8.12 Debugging Scenario: &ldquo;Scoreboard Has Leftover Expected Packets at End&rdquo;</h2>
+
+<p>The <code>check_phase</code> reports: &ldquo;Channel 2 has 3 leftover expected packets!&rdquo; This
+means the scoreboard predicted 3 packets that never appeared at the output.</p>
+
+<h3>Debugging checklist</h3>
+
+<p><strong>Step 1: Were the packets actually sent?</strong><br>
+Check the input monitor&rsquo;s log.</p>
+
+<p><strong>Step 2: Did the DUT drop them?</strong><br>
+Check the DUT&rsquo;s error counters and status registers.</p>
+
+<p><strong>Step 3: Is the output monitor collecting packets?</strong><br>
+Verify the output monitor is running and connected.</p>
+
+<p><strong>Step 4: Is the routing prediction correct?</strong><br>
+The scoreboard queued packets on channel 2, but maybe the DUT routed them
+to channel 3. Print the routing table configuration and verify your reference
+model matches.</p>
+
+<p><strong>Step 5: Did simulation end too early?</strong><br>
+If the test dropped its objection before all packets drained through the DUT&rsquo;s
+pipeline, output packets may have been lost. Add a drain time:</p>
+
+<pre><code>phase.drop_objection(this, "dropping objection after drain");
+// In the test:
+phase.raise_objection(this);
+// ... run stimulus ...
+#1000;  // Drain time for pipeline
+phase.drop_objection(this);</code></pre>
+
+<p><strong>Step 6: Check for off-by-one in channel indexing</strong><br>
+If input channels are numbered 0-3 but output channels are numbered 1-4
+(or vice versa), every routing prediction will be wrong by one.</p>
+
+<!-- Section 8.13 -->
+<h2>8.13 Common Misunderstandings</h2>
+
+<h3>Scoreboard timing</h3>
+
+<p>The scoreboard sees transactions in the order they arrive via TLM, which may
+not match the chronological order at the DUT. TLM delivery is zero-time
+(within delta cycles), but if two monitors sample at the same clock edge, the
+order of their <code>write()</code> calls is indeterminate.</p>
+
+<p><strong>Consequence:</strong> Do not assume that <code>write_input()</code> always happens before
+<code>write_output()</code> for the same packet. Use sequence numbers or timestamps if
+ordering matters.</p>
+
+<h3>Multiple analysis exports</h3>
+
+<p>If a scoreboard subscribes to multiple monitors, all of them call the <em>same</em>
+<code>write()</code> function. You need a way to distinguish which channel the packet
+came from. Options:</p>
+
+<pre><code>// Option 1: Separate imps with suffixes (verbose but clear)
+`uvm_analysis_imp_decl(_ch0)
+`uvm_analysis_imp_decl(_ch1)
+
+// Option 2: Tag the transaction with channel info before writing
+
+// Option 3: Use analysis FIFOs -- one per channel
+uvm_tlm_analysis_fifo #(pkt_seq_item) ch_fifos[4];</code></pre>
+
+<h3>The scoreboard should not drive DUT signals</h3>
+
+<p>The scoreboard is a <em>passive checker</em>. It should never reach into the DUT or
+drive signals. If the scoreboard needs register values, it should either:</p>
+<ul>
+  <li>Subscribe to the APB monitor&rsquo;s analysis port</li>
+  <li>Read registers via the RAL model&rsquo;s mirror (predicted values)</li>
+  <li>Use UVM backdoor access (for post-simulation checking only)</li>
+</ul>
+
+<!-- Section 8.14 - Checkpoint Quiz -->
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> Why does the scoreboard clone transactions in <code>write()</code> instead of
+    storing the original handle?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Cloning is required by the UVM standard for all write() calls</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> The monitor may reuse the same object for the next transaction, so storing the handle would give you stale data</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Cloning improves simulation performance</div>
+    </div>
+    <div class="quiz-explanation">
+      The monitor may reuse the same object for the next transaction. If the
+      scoreboard stores the handle without cloning, the expected transaction will
+      be overwritten when the monitor collects the next packet. Cloning creates
+      an independent copy that is safe to store indefinitely.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> Our packet router DUT drops packets with CRC errors. How should
+    the scoreboard handle this?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Add CRC error packets to the expected queue and expect them in the output</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> Do NOT add CRC error packets to the expected queue; count them as expected drops and optionally verify the DUT error counter</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Ignore CRC error packets completely</div>
+    </div>
+    <div class="quiz-explanation">
+      When <code>write_input()</code> receives a packet with <code>has_crc_error == 1</code>, it should
+      NOT add it to the expected queue. The DUT will drop this packet, so no
+      corresponding output should appear. The scoreboard should count it as an
+      expected drop and optionally verify the DUT&rsquo;s error counter incremented.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> What UVM phase should the scoreboard use to report leftover
+    expected packets? Why?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> <code>run_phase</code> &mdash; to catch them as early as possible</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> <code>check_phase</code> &mdash; after all time-consuming activity is done, before report_phase</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> <code>report_phase</code> &mdash; along with other summary information</div>
+    </div>
+    <div class="quiz-explanation">
+      <code>check_phase</code>. This phase runs after <code>run_phase</code> has completed (all time-consuming
+      activity is done), so the DUT pipeline has fully drained. It runs before
+      <code>report_phase</code>, which should only print summaries, not discover new errors.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> What is the risk of writing the reference model by looking at the RTL?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="true"><span class="option-letter">a</span> You will reproduce the same bugs, giving false confidence when both the DUT and model agree on the wrong answer</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> There is no risk &mdash; the RTL is the best source of truth</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> The reference model will be too slow in simulation</div>
+    </div>
+    <div class="quiz-explanation">
+      If you implement the reference model by translating the RTL into SystemVerilog,
+      you will likely reproduce the same bugs. The reference model should be an
+      <em>independent implementation</em> based on the specification document, not the RTL
+      code. If both the DUT and the reference model have the same bug, the scoreboard will
+      report a match &mdash; giving you false confidence.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> How would you modify the scoreboard to handle a DUT that
+    <em>replicates</em> packets (sends copies to multiple output channels)?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Queue one expected packet and match it against multiple actuals</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> In <code>write_input()</code>, add one expected copy to each output channel that should receive the packet</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Multicast cannot be verified with a standard scoreboard</div>
+    </div>
+    <div class="quiz-explanation">
+      In <code>write_input()</code>, add one expected copy to each output channel that should
+      receive the packet. Each output channel independently matches against its own
+      expected queue. The match count will be higher than the input count, which is
+      expected for a multicast router.
+    </div>
+  </div>
+</div>
+
+<!-- Section 8.15 -->
+<h2>8.15 Next-Step Extension</h2>
+
+<ol>
+  <li><strong>Timeout watchdog:</strong> Add a mechanism that flags an error if an expected
+  packet does not appear within N clock cycles. This catches DUT stalls.</li>
+  <li><strong>Scoreboard reset:</strong> Implement a <code>reset()</code> method that clears all expected
+  queues. Use this when the DUT is reset mid-simulation.</li>
+  <li><strong>Coverage integration:</strong> Have the scoreboard sample a covergroup every
+  time a match succeeds, covering which source-destination pairs and priorities
+  were successfully routed.</li>
+</ol>
+
+<blockquote>
+  <p><strong>Coming up in Lesson 9:</strong> Functional coverage &mdash; how to measure <em>what</em> you
+  have verified (not just that it passed) and know when you are done.</p>
+</blockquote>
+
+<!-- Bottom nav -->
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-7" onclick="UVMTutorial.navigateToLesson(7);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn" href="#lesson-9" onclick="UVMTutorial.navigateToLesson(9);return false">Next &rarr;</a>
+</div>

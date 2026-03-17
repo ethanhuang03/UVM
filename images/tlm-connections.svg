@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 750 400" width="750" height="400">
+  <style>
+    text { font-family: Inter, system-ui, sans-serif; fill: #1f2328; }
+    .title { font-size: 13px; font-weight: 600; }
+    .label { font-size: 11px; font-weight: 500; }
+    .small { font-size: 9px; opacity: 0.6; }
+    .port { font-size: 9px; font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="tlm-a" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#0969da"/></marker>
+    <marker id="tlm-g" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#1a7f37"/></marker>
+    <marker id="tlm-p" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#8250df"/></marker>
+  </defs>
+
+  <!-- Title -->
+  <text x="375" y="22" class="title" text-anchor="middle" fill="#0969da">TLM Analysis Port Connections (One-to-Many Broadcast)</text>
+
+  <!-- Input Agent -->
+  <rect x="30" y="45" width="200" height="145" rx="6" fill="#f8f9fa" fill-opacity="0.6" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="130" y="65" class="label" text-anchor="middle" fill="#1a7f37">Input Agent</text>
+
+  <rect x="50" y="78" width="85" height="30" rx="4" fill="#f8f9fa" stroke="#9a6700" stroke-width="1"/>
+  <text x="92" y="97" class="small" text-anchor="middle" fill="#9a6700" opacity="1">Driver</text>
+
+  <rect x="50" y="120" width="85" height="30" rx="4" fill="#f8f9fa" stroke="#1a7f37" stroke-width="1"/>
+  <text x="92" y="139" class="small" text-anchor="middle" fill="#1a7f37" opacity="1">Monitor</text>
+
+  <!-- Analysis port (input) -->
+  <circle cx="195" cy="135" r="10" fill="#0969da" fill-opacity="0.2" stroke="#0969da" stroke-width="1.5"/>
+  <text x="195" y="139" class="port" text-anchor="middle" fill="#0969da">AP</text>
+  <line x1="135" y1="135" x2="185" y2="135" stroke="#0969da" stroke-width="1" marker-end="url(#tlm-a)"/>
+
+  <!-- Output Agent 1 -->
+  <rect x="30" y="215" width="200" height="100" rx="6" fill="#f8f9fa" fill-opacity="0.6" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="130" y="235" class="label" text-anchor="middle" fill="#1a7f37">Output Agent 1</text>
+
+  <rect x="50" y="248" width="85" height="30" rx="4" fill="#f8f9fa" stroke="#1a7f37" stroke-width="1"/>
+  <text x="92" y="267" class="small" text-anchor="middle" fill="#1a7f37" opacity="1">Monitor</text>
+
+  <!-- Analysis port (output 1) -->
+  <circle cx="195" cy="263" r="10" fill="#0969da" fill-opacity="0.2" stroke="#0969da" stroke-width="1.5"/>
+  <text x="195" y="267" class="port" text-anchor="middle" fill="#0969da">AP</text>
+  <line x1="135" y1="263" x2="185" y2="263" stroke="#0969da" stroke-width="1" marker-end="url(#tlm-a)"/>
+
+  <!-- Output Agent 2 -->
+  <rect x="30" y="335" width="200" height="55" rx="6" fill="#f8f9fa" fill-opacity="0.6" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="130" y="355" class="label" text-anchor="middle" fill="#1a7f37">Output Agent 2</text>
+  <text x="130" y="375" class="small" text-anchor="middle" fill="#1a7f37" opacity="0.7">Monitor + AP</text>
+
+  <circle cx="195" cy="362" r="10" fill="#0969da" fill-opacity="0.2" stroke="#0969da" stroke-width="1.5"/>
+  <text x="195" y="366" class="port" text-anchor="middle" fill="#0969da">AP</text>
+
+  <!-- Broadcast fan-out lines from input agent AP -->
+  <path d="M205,135 C300,135 300,135 370,135" fill="none" stroke="#0969da" stroke-width="1.5" marker-end="url(#tlm-a)"/>
+  <path d="M205,135 C300,135 300,200 370,200" fill="none" stroke="#8250df" stroke-width="1.5" marker-end="url(#tlm-p)"/>
+
+  <!-- Broadcast fan-out lines from output agent 1 AP -->
+  <path d="M205,263 C300,263 300,170 370,170" fill="none" stroke="#0969da" stroke-width="1.5" marker-end="url(#tlm-a)"/>
+  <path d="M205,263 C300,263 300,233 370,233" fill="none" stroke="#8250df" stroke-width="1.5" marker-end="url(#tlm-p)"/>
+
+  <!-- Broadcast fan-out from output agent 2 -->
+  <path d="M205,362 C300,362 300,200 370,200" fill="none" stroke="#0969da" stroke-width="1.5" stroke-dasharray="4,2"/>
+  <path d="M205,362 C300,362 300,266 370,266" fill="none" stroke="#8250df" stroke-width="1.5" stroke-dasharray="4,2"/>
+
+  <!-- Scoreboard -->
+  <rect x="380" y="105" width="180" height="145" rx="6" fill="#f8f9fa" fill-opacity="0.6" stroke="#9a6700" stroke-width="1.5"/>
+  <text x="470" y="130" class="title" text-anchor="middle" fill="#9a6700">Scoreboard</text>
+
+  <!-- TLM FIFOs inside scoreboard -->
+  <rect x="395" y="140" width="150" height="25" rx="4" fill="#f8f9fa" stroke="#0969da" stroke-width="1"/>
+  <text x="470" y="157" class="small" text-anchor="middle" fill="#0969da" opacity="1">input_export (from in_agent)</text>
+
+  <rect x="395" y="172" width="150" height="25" rx="4" fill="#f8f9fa" stroke="#0969da" stroke-width="1"/>
+  <text x="470" y="189" class="small" text-anchor="middle" fill="#0969da" opacity="1">output_export (from out_agent1)</text>
+
+  <rect x="395" y="204" width="150" height="25" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+  <text x="470" y="221" class="small" text-anchor="middle" opacity="0.5">Compare logic</text>
+
+  <!-- Coverage -->
+  <rect x="380" y="270" width="180" height="55" rx="6" fill="#f8f9fa" fill-opacity="0.6" stroke="#8250df" stroke-width="1.5"/>
+  <text x="470" y="295" class="title" text-anchor="middle" fill="#8250df">Coverage</text>
+  <text x="470" y="312" class="small" text-anchor="middle" fill="#8250df" opacity="0.7">Functional covergroups</text>
+
+  <!-- Legend -->
+  <rect x="590" y="50" width="150" height="90" rx="6" fill="#f8f9fa" fill-opacity="0.5" stroke="#d0d7de" stroke-width="1"/>
+  <text x="665" y="68" class="label" text-anchor="middle">Legend</text>
+  <circle cx="610" cy="82" r="7" fill="#0969da" fill-opacity="0.2" stroke="#0969da" stroke-width="1"/>
+  <text x="610" y="86" class="port" text-anchor="middle" fill="#0969da" font-size="7">AP</text>
+  <text x="640" y="86" class="small" opacity="1">Analysis Port</text>
+  <line x1="600" y1="100" x2="630" y2="100" stroke="#0969da" stroke-width="1.5"/>
+  <text x="640" y="104" class="small" opacity="1">To Scoreboard</text>
+  <line x1="600" y1="118" x2="630" y2="118" stroke="#8250df" stroke-width="1.5"/>
+  <text x="640" y="122" class="small" opacity="1">To Coverage</text>
+
+  <!-- Broadcast annotation -->
+  <rect x="590" y="160" width="150" height="40" rx="4" fill="#0969da" fill-opacity="0.06" stroke="#0969da" stroke-width="1" stroke-dasharray="3,2"/>
+  <text x="665" y="177" class="small" text-anchor="middle" fill="#0969da" opacity="1">Each analysis port</text>
+  <text x="665" y="190" class="small" text-anchor="middle" fill="#0969da" opacity="1">broadcasts to all subscribers</text>
+</svg>

@@ -1,0 +1,452 @@
+<!-- Lesson 0 content -->
+<h1>Welcome to UVM &mdash; Why Verification Needs a Methodology</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 45&ndash;60 minutes</span>
+  <span><strong>Prerequisites:</strong> Familiarity with SystemVerilog (modules, interfaces, classes)</span>
+</div>
+
+<!-- 0.1 The Problem: Verification Is Hard -->
+<h2>0.1 The Problem: Verification Is Hard</h2>
+
+<p>If you have ever written a testbench for anything beyond a trivial flip-flop, you have
+already felt the pain. You write a task that wiggles pins, you stare at waveforms, you
+add a few <code>$display</code> statements, and you call it a day. It works &mdash; until it doesn't.</p>
+
+<p>Consider a modest packet router with 16 input ports and 16 output ports. You need to
+verify:</p>
+
+<ul>
+  <li>Correct forwarding for every source-destination pair (16 x 15 = 240 combinations)</li>
+  <li>Variable-length packets (1&ndash;256 bytes)</li>
+  <li>Priority arbitration across 4 priority levels</li>
+  <li>Back-pressure and flow control</li>
+  <li>Error handling (CRC errors, malformed headers, buffer overflow)</li>
+  <li>Corner cases: simultaneous arrivals, back-to-back packets, minimum/maximum sizes</li>
+</ul>
+
+<p>How many hand-written tests would that take? Hundreds? Thousands? And every time the
+RTL changes, how many of those tests break?</p>
+
+<p>This is the <strong>verification crisis</strong>: verification already consumes 60&ndash;70% of the total
+design effort in modern SoC projects, and that percentage keeps growing.</p>
+
+<!-- 0.2 Why Ad-Hoc Testbenches Don't Scale -->
+<h2>0.2 Why Ad-Hoc Testbenches Don't Scale</h2>
+
+<p>Let's be honest about what a "quick and dirty" testbench looks like:</p>
+
+<pre><code>module tb_router;
+  reg        clk;
+  reg        rst_n;
+  reg [7:0]  data_in;
+  reg        valid_in;
+  wire [7:0] data_out;
+  wire       valid_out;
+
+  // Clock generation
+  always #5 clk = ~clk;
+
+  // DUT instantiation
+  router dut (
+    .clk      (clk),
+    .rst_n    (rst_n),
+    .data_in  (data_in),
+    .valid_in (valid_in),
+    .data_out (data_out),
+    .valid_out(valid_out)
+  );
+
+  initial begin
+    clk = 0; rst_n = 0;
+    #20 rst_n = 1;
+
+    // Test 1: Send a packet from port 0 to port 1
+    @(posedge clk);
+    data_in = 8'h01;
+    valid_in = 1;
+    @(posedge clk);
+    valid_in = 0;
+
+    // Check output (fingers crossed...)
+    repeat(10) @(posedge clk);
+    if (data_out !== 8'h01)
+      $display("TEST FAILED");
+    else
+      $display("TEST PASSED");
+
+    $finish;
+  end
+endmodule</code></pre>
+
+<p>This testbench has every disease:</p>
+
+<table>
+  <thead>
+    <tr><th>Problem</th><th>Impact</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>Hard-coded stimulus</strong></td><td>Only tests one specific scenario</td></tr>
+    <tr><td><strong>No self-checking</strong></td><td>Relies on human waveform inspection</td></tr>
+    <tr><td><strong>No reuse</strong></td><td>Cannot be used for a different router</td></tr>
+    <tr><td><strong>No coverage tracking</strong></td><td>You have no idea what you haven't tested</td></tr>
+    <tr><td><strong>No separation of concerns</strong></td><td>Stimulus, checking, and timing are tangled together</td></tr>
+    <tr><td><strong>Doesn't scale</strong></td><td>Adding a test means copy-pasting and editing</td></tr>
+  </tbody>
+</table>
+
+<!-- 0.3 UVM's Value Proposition -->
+<h2>0.3 UVM's Value Proposition</h2>
+
+<p><strong>UVM</strong> (Universal Verification Methodology) is a standardized, class-based framework
+for building reusable, scalable verification environments in SystemVerilog. It is
+maintained by Accellera and supported by every major EDA vendor (Synopsys, Cadence,
+Siemens/Mentor).</p>
+
+<p>UVM solves the problems above through three key ideas:</p>
+
+<h3>1. Constrained-Random Stimulus</h3>
+
+<p>Instead of writing specific test vectors by hand, you describe the <em>space</em> of legal
+inputs using SystemVerilog constraints. The simulator's solver generates random but
+valid stimulus automatically. This means one test can explore thousands of scenarios.</p>
+
+<div class="diagram-container">
+  <img src="images/directed-vs-random.svg" alt="Directed Tests vs Constrained-Random Verification">
+  <div class="diagram-caption">Directed tests vs. constrained-random: one constraint description can achieve far greater coverage than many hand-written tests.</div>
+</div>
+
+<h3>2. Coverage-Driven Verification (CDV)</h3>
+
+<p>You define <em>coverage goals</em> &mdash; the functional scenarios you care about &mdash; and let the
+random solver run until all goals are met. You shift from "did my tests pass?" to
+"have I tested everything that matters?"</p>
+
+<h3>3. Reuse Through Standardized Architecture</h3>
+
+<p>UVM defines a standard component architecture: agents, drivers, monitors, sequencers,
+scoreboards, and environments. Because everyone follows the same structure, a packet
+agent you write today can be reused in 10 different projects tomorrow.</p>
+
+<!-- 0.4 Mental Model: UVM Is a Framework, Not a Library -->
+<h2>0.4 Mental Model: UVM Is a Framework, Not a Library</h2>
+
+<p>This distinction matters more than it might seem.</p>
+
+<ul>
+  <li>A <strong>library</strong> provides functions you call: you are in control of the flow.</li>
+  <li>A <strong>framework</strong> provides the skeleton; you fill in the blanks: <em>it</em> controls the flow.</li>
+</ul>
+
+<p>UVM is a framework. It owns:</p>
+<ul>
+  <li>The simulation lifecycle (phases)</li>
+  <li>Component creation and hierarchy management</li>
+  <li>Communication channels between components</li>
+  <li>Configuration distribution</li>
+  <li>Reporting and messaging</li>
+</ul>
+
+<p>You provide:</p>
+<ul>
+  <li>Transaction definitions (what does a "packet" look like?)</li>
+  <li>Protocol-specific driving logic (how do you wiggle pins?)</li>
+  <li>Protocol-specific monitoring logic (how do you observe pins?)</li>
+  <li>Checking logic (is the DUT doing the right thing?)</li>
+  <li>Test scenarios (what stimulus sequences to run?)</li>
+</ul>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 620 420" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Outer framework box -->
+    <rect x="10" y="10" width="600" height="400" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="2"/>
+    <text x="310" y="38" fill="#0969da" font-size="16" font-weight="bold" text-anchor="middle">UVM FRAMEWORK</text>
+    <!-- Framework features -->
+    <text x="50" y="72" fill="#1f2328" font-size="12" font-weight="bold">Phases</text>
+    <line x1="110" y1="68" x2="140" y2="68" stroke="#0969da" stroke-width="2" marker-end="url(#arrowL0)"/>
+    <text x="150" y="72" fill="#1f2328" font-size="12">build &rarr; connect &rarr; run &rarr; report</text>
+    <text x="50" y="96" fill="#1f2328" font-size="12" font-weight="bold">Factory</text>
+    <line x1="110" y1="92" x2="140" y2="92" stroke="#0969da" stroke-width="2" marker-end="url(#arrowL0)"/>
+    <text x="150" y="96" fill="#1f2328" font-size="12">creates components at runtime</text>
+    <text x="50" y="120" fill="#1f2328" font-size="12" font-weight="bold">Config</text>
+    <line x1="110" y1="116" x2="140" y2="116" stroke="#0969da" stroke-width="2" marker-end="url(#arrowL0)"/>
+    <text x="150" y="120" fill="#1f2328" font-size="12">distributes settings through hierarchy</text>
+    <text x="50" y="144" fill="#1f2328" font-size="12" font-weight="bold">TLM</text>
+    <line x1="110" y1="140" x2="140" y2="140" stroke="#0969da" stroke-width="2" marker-end="url(#arrowL0)"/>
+    <text x="150" y="144" fill="#1f2328" font-size="12">connects components with typed ports</text>
+    <!-- Inner "your code" box -->
+    <rect x="50" y="170" width="520" height="220" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5" stroke-dasharray="6,3"/>
+    <text x="310" y="196" fill="#0969da" font-size="14" font-weight="bold" text-anchor="middle">YOUR CODE GOES HERE</text>
+    <!-- User code items -->
+    <circle cx="80" cy="228" r="4" fill="#0969da"/>
+    <text x="95" y="232" fill="#1f2328" font-size="12">pkt_seq_item</text>
+    <text x="300" y="232" fill="#656d76" font-size="12">(transaction)</text>
+    <circle cx="80" cy="256" r="4" fill="#0969da"/>
+    <text x="95" y="260" fill="#1f2328" font-size="12">pkt_driver</text>
+    <text x="300" y="260" fill="#656d76" font-size="12">(pin wiggling)</text>
+    <circle cx="80" cy="284" r="4" fill="#0969da"/>
+    <text x="95" y="288" fill="#1f2328" font-size="12">pkt_monitor</text>
+    <text x="300" y="288" fill="#656d76" font-size="12">(pin observing)</text>
+    <circle cx="80" cy="312" r="4" fill="#0969da"/>
+    <text x="95" y="316" fill="#1f2328" font-size="12">pkt_scoreboard</text>
+    <text x="300" y="316" fill="#656d76" font-size="12">(checking)</text>
+    <circle cx="80" cy="340" r="4" fill="#0969da"/>
+    <text x="95" y="344" fill="#1f2328" font-size="12">pkt_router_env</text>
+    <text x="300" y="344" fill="#656d76" font-size="12">(integration)</text>
+    <circle cx="80" cy="368" r="4" fill="#0969da"/>
+    <text x="95" y="372" fill="#1f2328" font-size="12">base_test / tests</text>
+    <text x="300" y="372" fill="#656d76" font-size="12">(scenarios)</text>
+    <defs>
+      <marker id="arrowL0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+      </marker>
+    </defs>
+  </svg>
+  <div class="diagram-caption">UVM framework structure: you fill in the protocol-specific pieces; the framework handles the rest.</div>
+</div>
+
+<!-- 0.5 The Packet Router: Our Running Example -->
+<h2>0.5 The Packet Router: Our Running Example</h2>
+
+<p>Throughout this tutorial, we will build a complete UVM testbench for a <strong>packet router</strong>.
+This is a realistic, non-trivial design that exercises every part of UVM.</p>
+
+<h3>What the Router Does</h3>
+
+<p>The packet router accepts packets on N input ports and forwards them to the correct
+output port based on the destination address in the packet header.</p>
+
+<div class="diagram-container">
+  <img src="images/packet-router.svg" alt="Packet Router Block Diagram">
+  <div class="diagram-caption">The packet router: N input ports, N output ports, with address decoding, priority arbitration, CRC checking, and error handling.</div>
+</div>
+
+<h3>Packet Format</h3>
+
+<div class="diagram-container">
+  <img src="images/packet-format.svg" alt="Packet Format Diagram">
+  <div class="diagram-caption">Packet format: 8-bit source address, 8-bit destination address, 1&ndash;256 byte payload, and 8-bit CRC.</div>
+</div>
+
+<h3>What We Need to Verify</h3>
+
+<table>
+  <thead>
+    <tr><th>Feature</th><th>Verification Approach</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Correct forwarding</td><td>Send packet to each port, check output</td></tr>
+    <tr><td>Priority arbitration</td><td>Simultaneous arrivals at different priorities</td></tr>
+    <tr><td>CRC checking</td><td>Inject CRC errors, verify DUT drops them</td></tr>
+    <tr><td>Variable packet size</td><td>Constrained-random payload lengths</td></tr>
+    <tr><td>Back-pressure</td><td>Fill output buffers, verify no data loss</td></tr>
+    <tr><td>Error handling</td><td>Malformed headers, invalid addresses</td></tr>
+  </tbody>
+</table>
+
+<!-- 0.6 The Testbench We Will Build -->
+<h2>0.6 The Testbench We Will Build</h2>
+
+<p>Here is the complete UVM testbench architecture we will construct over the course of
+this tutorial. Don't worry about understanding every box right now &mdash; each lesson will
+focus on one layer.</p>
+
+<div class="diagram-container">
+  <img src="images/testbench-architecture.svg" alt="Complete UVM Testbench Architecture">
+  <div class="diagram-caption">Complete UVM testbench architecture for the packet router, showing the test, environment, agents, scoreboard, coverage collector, and DUT.</div>
+</div>
+
+<p>Each lesson maps to a layer of this architecture:</p>
+
+<table>
+  <thead>
+    <tr><th>Lesson</th><th>Focus</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>01</strong></td><td>Testbench architecture, phases, hierarchy</td></tr>
+    <tr><td><strong>02</strong></td><td>Transactions and sequence items (<code>pkt_seq_item</code>)</td></tr>
+    <tr><td><strong>03</strong></td><td>Drivers and monitors (signal-level interface)</td></tr>
+    <tr><td><strong>04</strong></td><td>Agents and sequencers (protocol container)</td></tr>
+    <tr><td><strong>05</strong></td><td>Environment, config DB, and factory</td></tr>
+    <tr><td><strong>06+</strong></td><td>Sequences, scoreboards, coverage, tests (future lessons)</td></tr>
+  </tbody>
+</table>
+
+<!-- 0.7 Exercise: Think Before You Code -->
+<h2>0.7 Exercise: Think Before You Code</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Think Before You Code</div>
+  <div class="exercise-content">
+    <p>Before we dive into UVM, take a moment to think about what a testbench for this packet
+    router would look like <em>without</em> UVM.</p>
+
+    <p><strong>Task:</strong> On paper (or in a text file), sketch the testbench you would write using plain
+    SystemVerilog modules and tasks. Then answer these questions:</p>
+
+    <ol>
+      <li>How would you generate random packets? Would you use <code>$random</code> or <code>std::randomize</code>?</li>
+      <li>How would you check that the DUT forwarded each packet correctly?</li>
+      <li>If you wanted to reuse your input-port testbench logic on a different project with
+         the same protocol, how much code would you have to copy and modify?</li>
+      <li>How would you know when you've tested "enough"?</li>
+      <li>If three engineers are working on the testbench simultaneously, how do they avoid
+         stepping on each other's code?</li>
+    </ol>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>If your honest answers involve phrases like "I'd just copy the file and change it" or
+        "I'd eyeball the waveforms," then you are experiencing exactly the pain that UVM is
+        designed to eliminate. That's not a criticism &mdash; it's a recognition that verification at
+        scale requires infrastructure.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 0.8 Quiz -->
+<h2>0.8 Quiz: Verification Methodology Fundamentals</h2>
+
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> True or False: UVM is a SystemVerilog library provided by a specific EDA vendor
+    (e.g., Synopsys) and is not portable across tools.</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> True</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> False</div>
+    </div>
+    <div class="quiz-explanation"><strong>FALSE.</strong> UVM is an Accellera standard. It is supported by all major EDA vendors
+    (Synopsys VCS, Cadence Xcelium, Siemens Questa). The same UVM testbench compiles on
+    all three.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> True or False: Constrained-random verification generates stimulus automatically
+    from constraint descriptions, reducing the number of hand-written tests needed.</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="true"><span class="option-letter">a</span> True</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> False</div>
+    </div>
+    <div class="quiz-explanation"><strong>TRUE.</strong> You describe the legal input space with constraints. The solver generates
+    inputs that satisfy those constraints. One test can explore thousands of unique
+    scenarios.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> True or False: Coverage-driven verification means you run tests until you
+    achieve 100% code coverage.</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> True</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> False</div>
+    </div>
+    <div class="quiz-explanation"><strong>FALSE.</strong> Coverage-driven verification focuses on <em>functional</em> coverage &mdash; the
+    scenarios and features you explicitly define as important. Code coverage (line, branch,
+    toggle) is a complementary metric but not the primary goal of CDV. You could have 100%
+    code coverage and still miss a critical functional scenario.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> True or False: In UVM, the framework controls the simulation lifecycle
+    (phase execution order), not the user's code.</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="true"><span class="option-letter">a</span> True</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> False</div>
+    </div>
+    <div class="quiz-explanation"><strong>TRUE.</strong> UVM defines phases (<code>build_phase</code>, <code>connect_phase</code>, <code>run_phase</code>, etc.)
+    and executes them in a deterministic order. You override these phase methods to insert
+    your logic.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> True or False: UVM is only useful for large SoC-level verification and provides
+    no benefit for block-level testbenches.</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> True</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> False</div>
+    </div>
+    <div class="quiz-explanation"><strong>FALSE.</strong> UVM provides value at any scale. Even a block-level testbench benefits
+    from constrained-random stimulus, self-checking scoreboards, and reusable agents. The
+    overhead of UVM is small compared to the time saved in debugging and regression.</div>
+  </div>
+</div>
+
+<!-- 0.9 Common Misunderstanding -->
+<h2>0.9 Common Misunderstanding: "UVM Is Overkill for Small Designs"</h2>
+
+<p>You will hear this often. Let's break it down honestly.</p>
+
+<h3>When UVM Genuinely IS Overkill</h3>
+
+<ul>
+  <li><strong>FPGA prototyping</strong> where you just need to see if LEDs blink correctly</li>
+  <li><strong>Combinational logic blocks</strong> with a handful of inputs (a simple assertion or
+    direct test is fine)</li>
+  <li><strong>One-off experiments</strong> that will never be rerun</li>
+  <li><strong>When you're the only person who will ever touch the code</strong> and it's &lt; 100 lines of RTL</li>
+</ul>
+
+<h3>When UVM Is Worth the Setup Cost</h3>
+
+<ul>
+  <li><strong>Any sequential design</strong> with state machines, protocols, or pipelines</li>
+  <li><strong>Anything that will be used in a larger SoC</strong> (your agent WILL be reused)</li>
+  <li><strong>Anything with a defined protocol</strong> (AXI, APB, SPI, UART, custom packet formats)</li>
+  <li><strong>When multiple engineers share the testbench</strong></li>
+  <li><strong>When you need to run regressions</strong> (constrained-random + coverage = automation)</li>
+</ul>
+
+<h3>The Real Answer</h3>
+
+<p>The question isn't "is UVM overkill?" but rather "will I save more time using UVM
+than I spend setting it up?" For anything you'll verify seriously, the answer is
+almost always yes &mdash; especially once you have built your first reusable agent.</p>
+
+<blockquote>
+  <strong>Mentor's note:</strong> If you're learning UVM for the first time, the setup cost feels
+  high because everything is new. That's normal. By Lesson 3, you'll have muscle
+  memory for the patterns, and by Lesson 5, you'll wonder how you ever lived without
+  it.
+</blockquote>
+
+<!-- 0.10 What's Next -->
+<h2>0.10 What's Next</h2>
+
+<p>In the next lesson, we'll look at the UVM testbench architecture from the top down:
+the layered structure, the component hierarchy, and the phase system that orchestrates
+everything. You'll write pseudocode for a complete testbench skeleton.</p>
+
+<p><strong>Before moving on, make sure you can answer:</strong></p>
+<ul>
+  <li>Why does verification need a methodology?</li>
+  <li>What are the three pillars of UVM's value proposition?</li>
+  <li>What is the difference between a library and a framework?</li>
+  <li>What are the key features of our packet router DUT?</li>
+</ul>
+
+<!-- Quick Reference: Key Terms -->
+<h2>Quick Reference: Key Terms</h2>
+
+<table>
+  <thead>
+    <tr><th>Term</th><th>Definition</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>UVM</strong></td><td>Universal Verification Methodology &mdash; an Accellera standard</td></tr>
+    <tr><td><strong>CDV</strong></td><td>Coverage-Driven Verification &mdash; run until coverage goals are met</td></tr>
+    <tr><td><strong>Constrained-random</strong></td><td>Solver generates stimulus from constraint descriptions</td></tr>
+    <tr><td><strong>Agent</strong></td><td>Reusable protocol-level component containing driver, monitor, sequencer</td></tr>
+    <tr><td><strong>Scoreboard</strong></td><td>Self-checking component that compares expected vs actual results</td></tr>
+    <tr><td><strong>Phase</strong></td><td>A stage of the simulation lifecycle managed by UVM</td></tr>
+    <tr><td><strong>Factory</strong></td><td>UVM mechanism for creating and substituting components at runtime</td></tr>
+    <tr><td><strong>TLM</strong></td><td>Transaction-Level Modeling &mdash; communication between components</td></tr>
+  </tbody>
+</table>
+
+<!-- Bottom nav -->
+<div class="lesson-nav">
+  <span></span>
+  <a class="lesson-nav-btn" href="#lesson-1" onclick="UVMTutorial.navigateToLesson(1);return false">Next &rarr;</a>
+</div>

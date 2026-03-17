@@ -1,0 +1,793 @@
+<!-- Lesson 2 content -->
+<h1>Transactions and Sequence Items &mdash; The Currency of Verification</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 75&ndash;90 minutes</span>
+  <span><strong>Prerequisites:</strong> Lessons 0&ndash;1, SystemVerilog classes, constraints, <code>rand</code></span>
+</div>
+
+<!-- 2.1 What Is a Transaction? -->
+<h2>2.1 What Is a Transaction?</h2>
+
+<p>A <strong>transaction</strong> is a class that represents a single, meaningful unit of protocol
+activity &mdash; abstracted away from the signal level.</p>
+
+<p>Instead of thinking about individual clock cycles and pin toggles, you think in terms
+of packets, bus transfers, or register accesses.</p>
+
+<div class="diagram-container">
+  <img src="images/signal-vs-transaction.svg" alt="Signal Level vs Transaction Level">
+  <div class="diagram-caption">Signal level (clock-by-clock pin activity) vs. transaction level (a single pkt_seq_item object with named fields).</div>
+</div>
+
+<h3>Why Abstract?</h3>
+
+<table>
+  <thead>
+    <tr><th>Benefit</th><th>Explanation</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>Separation of concerns</strong></td><td>The scoreboard compares <em>packets</em>, not clock edges</td></tr>
+    <tr><td><strong>Reuse</strong></td><td>The same packet definition works regardless of interface timing</td></tr>
+    <tr><td><strong>Randomization</strong></td><td>SystemVerilog's solver works on class members</td></tr>
+    <tr><td><strong>Readability</strong></td><td><code>pkt.src_addr</code> is clearer than <code>data_bus[15:8] at cycle 3</code></td></tr>
+    <tr><td><strong>Automation</strong></td><td>UVM provides built-in copy, compare, print for transactions</td></tr>
+  </tbody>
+</table>
+
+<!-- 2.2 uvm_sequence_item: The Base Class -->
+<h2>2.2 uvm_sequence_item: The Base Class</h2>
+
+<p>All transaction types extend <code>uvm_sequence_item</code>. This base class provides:</p>
+
+<ul>
+  <li><strong>Factory registration</strong> &mdash; so UVM can create your transaction type by name</li>
+  <li><strong>Field automation</strong> &mdash; optional macros for copy/compare/print/pack/unpack</li>
+  <li><strong>Sequence integration</strong> &mdash; hooks for the sequencer to manage item flow</li>
+  <li><strong>Recording</strong> &mdash; transaction recording for waveform viewers</li>
+</ul>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 520 240" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrowL2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+      </marker>
+    </defs>
+    <!-- uvm_void -->
+    <rect x="160" y="10" width="140" height="30" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="230" y="30" fill="#656d76" font-size="12" text-anchor="middle">uvm_void</text>
+    <line x1="230" y1="40" x2="230" y2="56" stroke="#0969da" stroke-width="1.5"/>
+    <!-- uvm_object -->
+    <rect x="160" y="56" width="140" height="30" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="230" y="76" fill="#656d76" font-size="12" text-anchor="middle">uvm_object</text>
+    <line x1="230" y1="86" x2="230" y2="102" stroke="#0969da" stroke-width="1.5"/>
+    <!-- uvm_transaction -->
+    <rect x="145" y="102" width="170" height="30" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="230" y="122" fill="#656d76" font-size="12" text-anchor="middle">uvm_transaction</text>
+    <line x1="230" y1="132" x2="230" y2="148" stroke="#0969da" stroke-width="1.5"/>
+    <!-- uvm_sequence_item (highlighted) -->
+    <rect x="130" y="148" width="200" height="30" rx="6" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="2"/>
+    <text x="230" y="168" fill="#0969da" font-size="12" font-weight="bold" text-anchor="middle">uvm_sequence_item</text>
+    <text x="355" y="168" fill="#656d76" font-size="11">&larr; Your transactions extend this</text>
+    <line x1="230" y1="178" x2="230" y2="194" stroke="#0969da" stroke-width="1.5"/>
+    <!-- pkt_seq_item -->
+    <rect x="155" y="194" width="150" height="30" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="230" y="214" fill="#1f2328" font-size="12" font-weight="bold" text-anchor="middle">pkt_seq_item</text>
+  </svg>
+  <div class="diagram-caption">UVM class hierarchy for transaction objects.</div>
+</div>
+
+<blockquote>
+  <strong>Key distinction:</strong> <code>uvm_sequence_item</code> extends <code>uvm_object</code>, not <code>uvm_component</code>.
+  Transactions are <em>data objects</em> &mdash; they are created, passed around, and destroyed.
+  They do not live in the component hierarchy and do not have phases.
+</blockquote>
+
+<p>This means:</p>
+<ul>
+  <li>Use <code>uvm_object_utils</code> (not <code>uvm_component_utils</code>) for factory registration</li>
+  <li>Constructor takes only a <code>string name</code> (no <code>parent</code> argument)</li>
+  <li>No <code>build_phase</code>, <code>connect_phase</code>, etc.</li>
+</ul>
+
+<!-- 2.3 Field Automation vs. Manual Methods -->
+<h2>2.3 Field Automation vs. Manual Methods</h2>
+
+<p>UVM offers two approaches for implementing the utility methods (copy, compare, print,
+pack, unpack):</p>
+
+<h3>Approach 1: Field Automation Macros</h3>
+
+<pre><code>`uvm_object_utils_begin(pkt_seq_item)
+  `uvm_field_int(src_addr,       UVM_ALL_ON)
+  `uvm_field_int(dst_addr,       UVM_ALL_ON)
+  `uvm_field_array_int(payload,  UVM_ALL_ON)
+  `uvm_field_int(packet_length,  UVM_ALL_ON)
+  `uvm_field_int(priority_level, UVM_ALL_ON)
+  `uvm_field_int(has_crc_error,  UVM_ALL_ON | UVM_NOCOMPARE)
+  `uvm_field_int(crc,            UVM_ALL_ON | UVM_NOCOMPARE)
+`uvm_object_utils_end</code></pre>
+
+<p><strong>Pros:</strong></p>
+<ul>
+  <li>Quick to write</li>
+  <li>Automatic copy, compare, print, pack, unpack</li>
+  <li>Fine-grained control with flags (UVM_NOCOMPARE, UVM_NOPRINT, etc.)</li>
+</ul>
+
+<p><strong>Cons:</strong></p>
+<ul>
+  <li><strong>Significant performance overhead</strong> &mdash; the macros expand into large amounts of code
+    with string lookups and type checking at runtime</li>
+  <li><strong>Hard to debug</strong> &mdash; when something goes wrong, the macro expansion is opaque</li>
+  <li><strong>Inflexible</strong> &mdash; complex comparison logic (like our CRC handling) doesn't fit neatly</li>
+</ul>
+
+<h3>Approach 2: Manual do_* Methods</h3>
+
+<pre><code>`uvm_object_utils(pkt_seq_item)  // Just register the type, no field macros
+
+virtual function void do_copy(uvm_object rhs);
+  // Explicit field-by-field copy
+endfunction
+
+virtual function bit do_compare(uvm_object rhs, uvm_comparer comparer);
+  // Explicit field-by-field comparison
+endfunction
+
+virtual function string convert2string();
+  // Custom string representation
+endfunction</code></pre>
+
+<p><strong>Pros:</strong></p>
+<ul>
+  <li>Full control over behavior</li>
+  <li>Much faster (10&ndash;50x in some benchmarks)</li>
+  <li>Easy to debug &mdash; it's just regular SystemVerilog</li>
+  <li>Can implement complex logic (conditional comparison, custom formatting)</li>
+</ul>
+
+<p><strong>Cons:</strong></p>
+<ul>
+  <li>More code to write</li>
+  <li>Must be kept in sync with fields manually</li>
+</ul>
+
+<h3>Which Should You Use?</h3>
+
+<blockquote>
+  <strong>Mentor's recommendation:</strong> For tutorials and prototyping, field macros are fine &mdash;
+  they get you running fast. For production testbenches, implement <code>do_copy</code>,
+  <code>do_compare</code>, and <code>convert2string</code> manually. The performance difference matters when
+  you're running millions of transactions.
+  <br><br>
+  Our <code>pkt_seq_item</code> uses <strong>both</strong>: field macros for convenience, plus manual overrides
+  where custom logic is needed. This is a common hybrid approach.
+</blockquote>
+
+<!-- 2.4 Constraints for Constrained-Random Verification -->
+<h2>2.4 Constraints for Constrained-Random Verification</h2>
+
+<p>Constraints are where the magic of UVM stimulus generation lives. Let's examine the
+constraints in our packet transaction.</p>
+
+<h3>Address Range</h3>
+
+<pre><code>constraint c_addr_range {
+  src_addr inside {[0:15]};
+  dst_addr inside {[0:15]};
+}</code></pre>
+
+<p>The router has 16 ports, so addresses must be 0&ndash;15. Even though <code>src_addr</code> is 8 bits
+wide (to match the protocol), we constrain it to valid values.</p>
+
+<h3>No Loopback</h3>
+
+<pre><code>constraint c_no_loopback {
+  src_addr != dst_addr;
+}</code></pre>
+
+<p>A simple relational constraint. The solver will never generate a packet that routes
+back to its source.</p>
+
+<h3>Weighted Distribution</h3>
+
+<pre><code>constraint c_payload_size {
+  payload.size() dist {
+    [1:16]    :/ 40,   // small packets  -- 40%
+    [17:64]   :/ 35,   // medium packets -- 35%
+    [65:128]  :/ 15,   // large packets  -- 15%
+    [129:256] :/ 10    // jumbo packets  -- 10%
+  };
+}</code></pre>
+
+<p>The <code>dist</code> operator creates a weighted distribution. The <code>:/</code> operator distributes the
+weight <em>evenly</em> across the range. So each size in <code>[1:16]</code> gets <code>40/16 = 2.5</code> weight,
+while each size in <code>[129:256]</code> gets <code>10/128 &asymp; 0.08</code> weight.</p>
+
+<blockquote>
+  <strong><code>:=</code> vs <code>:/</code>:</strong>
+  <ul>
+    <li><code>:/</code> distributes weight across the range (each value gets weight/range_size)</li>
+    <li><code>:=</code> gives the full weight to EACH value in the range</li>
+  </ul>
+  This is a common source of bugs. If you accidentally use <code>:=</code> in the payload size
+  constraint, sizes 129&ndash;256 would get <code>10 * 128 = 1280</code> total weight instead of <code>10</code>.
+</blockquote>
+
+<h3>Derived Fields</h3>
+
+<pre><code>constraint c_packet_length {
+  packet_length == payload.size() + 3;  // header(2) + payload + CRC(1)
+}</code></pre>
+
+<p>This is a <strong>relational constraint</strong> &mdash; <code>packet_length</code> is derived from <code>payload.size()</code>.
+The solver handles this automatically. You don't need to calculate it manually.</p>
+
+<h3>Priority Distribution</h3>
+
+<pre><code>constraint c_priority_dist {
+  priority_level dist {
+    0 :/ 50,   // low    -- 50%
+    1 :/ 30,   // medium -- 30%
+    2 :/ 15,   // high   -- 15%
+    3 :/ 5     // urgent --  5%
+  };
+}</code></pre>
+
+<p>This models realistic traffic: most packets are low priority, few are urgent. This
+helps us test the common case thoroughly while still occasionally hitting priority
+arbitration scenarios.</p>
+
+<!-- 2.5 Code Walkthrough: pkt_seq_item.sv -->
+<h2>2.5 Code Walkthrough: pkt_seq_item.sv</h2>
+
+<p>Let's walk through our actual <code>pkt_seq_item</code> file, which lives at
+<code>tb/agents/pkt_agent/pkt_seq_item.sv</code>. We'll examine each section in detail.</p>
+
+<h3>Class Declaration and Fields</h3>
+
+<pre><code>class pkt_seq_item extends uvm_sequence_item;
+
+  rand bit [7:0]    src_addr;        // Randomized: which input port
+  rand bit [7:0]    dst_addr;        // Randomized: which output port
+  rand bit [7:0]    payload[];       // Randomized: dynamic array
+  rand int unsigned packet_length;   // Randomized: derived from payload
+  rand bit [1:0]    priority_level;  // Randomized: 0&ndash;3
+  rand bit          has_crc_error;   // Randomized: error injection flag
+  bit [7:0]         crc;             // NOT rand: calculated in post_randomize</code></pre>
+
+<p><strong>Notice:</strong></p>
+<ul>
+  <li>All fields that should be randomized are declared <code>rand</code></li>
+  <li><code>crc</code> is NOT <code>rand</code> &mdash; it's computed from other fields</li>
+  <li><code>payload</code> is a dynamic array (<code>[]</code>), allowing variable-length packets</li>
+  <li><code>has_crc_error</code> is a single bit &mdash; a boolean flag for fault injection</li>
+</ul>
+
+<h3>post_randomize: Computing Derived Values</h3>
+
+<pre><code>function void post_randomize();
+  crc = calc_crc();
+  if (has_crc_error) begin
+    crc = crc ^ 8'h01;  // Flip one bit to inject error
+  end
+endfunction</code></pre>
+
+<p><code>post_randomize()</code> is called automatically after every successful <code>randomize()</code> call.
+It's the perfect place to compute fields that depend on the randomized values.</p>
+
+<p><strong>Why not make <code>crc</code> a constraint?</strong> Because CRC calculation involves XOR operations
+that can't be expressed as a SystemVerilog constraint (the solver doesn't handle
+procedural computations). Using <code>post_randomize</code> is the standard pattern for computed
+fields.</p>
+
+<h3>do_compare: Custom Comparison Logic</h3>
+
+<pre><code>virtual function bit do_compare(uvm_object rhs, uvm_comparer comparer);
+  pkt_seq_item rhs_cast;
+  bit status = 1;
+
+  status = super.do_compare(rhs, comparer);
+
+  if (!$cast(rhs_cast, rhs)) begin
+    `uvm_error("PKT_SEQ_ITEM", "do_compare: cast failed")
+    return 0;
+  end
+
+  // Only compare CRC when neither side has injected errors
+  if (!this.has_crc_error &amp;&amp; !rhs_cast.has_crc_error) begin
+    status &amp;= comparer.compare_field("crc", this.crc, rhs_cast.crc, 8);
+  end
+
+  return status;
+endfunction</code></pre>
+
+<p><strong>This is subtle and important.</strong> The CRC comparison is conditional:</p>
+<ul>
+  <li>If either side intentionally injected a CRC error, we skip CRC comparison</li>
+  <li>Otherwise, we compare CRC values to catch real data corruption bugs</li>
+</ul>
+
+<p>This kind of nuanced logic is exactly why manual <code>do_compare</code> is often better than
+field macros.</p>
+
+<h3>convert2string: Human-Readable Summary</h3>
+
+<pre><code>virtual function string convert2string();
+  string s;
+  s = $sformatf("PKT: src=0x%02h dst=0x%02h len=%0d pri=%0d crc=0x%02h%s",
+                src_addr, dst_addr, packet_length, priority_level, crc,
+                has_crc_error ? " [CRC_ERR]" : "");
+  return s;
+endfunction</code></pre>
+
+<p>This produces output like:</p>
+<pre><code>PKT: src=0x03 dst=0x07 len=6 pri=2 crc=0xA5
+PKT: src=0x0F dst=0x02 len=19 pri=0 crc=0x3B [CRC_ERR]</code></pre>
+
+<blockquote>
+  <strong>Best practice:</strong> Always implement <code>convert2string</code>. It makes <code>uvm_info</code> messages
+  vastly more readable than the default UVM table format.
+</blockquote>
+
+<!-- 2.6 PREDICT -->
+<h2>2.6 PREDICT: What Happens If You Forget <code>uvm_object_utils</code>?</h2>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: What Happens If You Forget uvm_object_utils?</div>
+  <div class="predict-content">
+    <p>You write a sequence item class but forget to add <code>uvm_object_utils</code>. The class
+    compiles fine. What breaks at runtime?</p>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><strong>Several things break, but not always with obvious error messages:</strong></p>
+        <ol>
+          <li><strong>Factory creation fails.</strong> If anyone tries to create your item via
+             <code>pkt_seq_item::type_id::create(...)</code>, it won't compile because <code>type_id</code> doesn't
+             exist without the macro.</li>
+          <li><strong>Factory overrides are impossible.</strong> You can't use <code>set_type_override_by_type</code> or
+             <code>set_inst_override_by_type</code> because the type isn't registered.</li>
+          <li><strong><code>$cast</code> may still work</strong> (since <code>$cast</code> is a SystemVerilog feature, not a UVM
+             feature), which makes the bug confusing &mdash; some things work, others don't.</li>
+          <li><strong>print/copy/compare default implementations</strong> won't know about your fields (if you
+             relied on field macros, those are part of <code>uvm_object_utils_begin/end</code>).</li>
+        </ol>
+        <blockquote>
+          <strong>Lesson:</strong> Always register your class with <code>uvm_object_utils</code> (for data objects)
+          or <code>uvm_component_utils</code> (for components). It takes one line and prevents a class
+          of mysterious failures.
+        </blockquote>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 2.7 Exercise 1 -->
+<h2>2.7 Exercise 1: Add a New Field with Constraints</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Add a New Field with Constraints</div>
+  <div class="exercise-content">
+    <p>Add a <code>vlan_id</code> field to <code>pkt_seq_item</code> with these requirements:</p>
+
+    <ol>
+      <li>Type: <code>bit [11:0]</code> (12-bit VLAN identifier, 0&ndash;4095)</li>
+      <li>Should be randomized</li>
+      <li>VLAN 0 and VLAN 4095 are reserved &mdash; constrain them out</li>
+      <li>70% of packets should use VLANs 1&ndash;100 (common VLANs), 30% should use 101&ndash;4094</li>
+      <li>Add it to <code>convert2string</code> output</li>
+      <li>Add it to the field macros</li>
+      <li>Include it in <code>do_copy</code> and <code>do_compare</code></li>
+    </ol>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>// Field declaration (add with the other fields)
+rand bit [11:0] vlan_id;
+
+// Constraint (add with the other constraints)
+constraint c_vlan_id {
+  vlan_id inside {[1:4094]};  // Exclude 0 and 4095
+  vlan_id dist {
+    [1:100]     :/ 70,
+    [101:4094]  :/ 30
+  };
+}
+
+// Field macro (add inside uvm_object_utils_begin/end)
+`uvm_field_int(vlan_id, UVM_ALL_ON)
+
+// In do_copy (add after other field copies)
+this.vlan_id = rhs_cast.vlan_id;
+
+// In do_compare (add before the return)
+status &amp;= comparer.compare_field("vlan_id", this.vlan_id, rhs_cast.vlan_id, 12);
+
+// In convert2string (modify the format string)
+s = $sformatf("PKT: src=0x%02h dst=0x%02h len=%0d pri=%0d vlan=%0d crc=0x%02h%s",
+              src_addr, dst_addr, packet_length, priority_level, vlan_id, crc,
+              has_crc_error ? " [CRC_ERR]" : "");</code></pre>
+
+        <p><strong>Common mistake:</strong> Forgetting to add the field to <code>do_copy</code>. If you copy a packet and
+        the VLAN is zero in the copy, this is why.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 2.8 Exercise 2 -->
+<h2>2.8 Exercise 2: Write a do_compare That Catches a Subtle Bug</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Write a do_compare That Catches a Subtle Bug</div>
+  <div class="exercise-content">
+    <p><strong>Scenario:</strong> Imagine the DUT has a bug where it occasionally swaps the high and low nibbles of the
+    destination address (e.g., <code>0x3A</code> becomes <code>0xA3</code>). Your scoreboard uses <code>do_compare</code>
+    to compare expected vs. actual packets.</p>
+
+    <p><strong>Task:</strong> Modify <code>do_compare</code> to produce a helpful diagnostic message when a nibble-swap is
+    detected. Instead of just reporting "dst_addr mismatch," it should report:</p>
+
+    <pre><code>POSSIBLE NIBBLE SWAP: expected dst_addr=0x3A, got 0xA3</code></pre>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>virtual function bit do_compare(uvm_object rhs, uvm_comparer comparer);
+  pkt_seq_item rhs_cast;
+  bit status = 1;
+
+  status = super.do_compare(rhs, comparer);
+
+  if (!$cast(rhs_cast, rhs)) begin
+    `uvm_error("PKT_SEQ_ITEM", "do_compare: cast failed")
+    return 0;
+  end
+
+  // Enhanced dst_addr comparison with nibble-swap detection
+  if (this.dst_addr != rhs_cast.dst_addr) begin
+    bit [7:0] expected_swapped = {this.dst_addr[3:0], this.dst_addr[7:4]};
+    if (expected_swapped == rhs_cast.dst_addr) begin
+      `uvm_error("PKT_SEQ_ITEM",
+        $sformatf("POSSIBLE NIBBLE SWAP: expected dst_addr=0x%02h, got 0x%02h",
+                  this.dst_addr, rhs_cast.dst_addr))
+    end
+    status = 0;
+  end
+
+  // CRC comparison (unchanged)
+  if (!this.has_crc_error &amp;&amp; !rhs_cast.has_crc_error) begin
+    status &amp;= comparer.compare_field("crc", this.crc, rhs_cast.crc, 8);
+  end
+
+  return status;
+endfunction</code></pre>
+
+        <blockquote>
+          <strong>Why this matters:</strong> In real verification, a generic "mismatch" message tells you
+          THAT something is wrong. A specific diagnostic message tells you WHAT is wrong.
+          Investing in good diagnostic messages saves hours of waveform debugging.
+        </blockquote>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 2.9 Debugging Scenario -->
+<h2>2.9 Debugging Scenario: "Transactions Print as All Zeros"</h2>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: Transactions Print as All Zeros</div>
+  <div class="predict-content">
+    <p><strong>Situation:</strong> You create a <code>pkt_seq_item</code>, randomize it (randomization succeeds &mdash;
+    you checked), and pass it to a <code>uvm_info</code> call. But the printed transaction shows
+    all fields as zero.</p>
+
+    <p>What's going on? Think about this for a moment before reading the answer.</p>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <h4>Root Cause 1: You Printed a Different Object</h4>
+
+<pre><code>pkt_seq_item pkt;
+pkt_seq_item pkt_copy;
+
+pkt = pkt_seq_item::type_id::create("pkt");
+pkt.randomize();
+
+pkt_copy = pkt_seq_item::type_id::create("pkt_copy");
+// OOPS: forgot to call pkt_copy.copy(pkt)
+
+`uvm_info("TEST", pkt_copy.convert2string(), UVM_LOW)  // All zeros!</code></pre>
+
+        <p><strong>Fix:</strong> Make sure you're printing the object you actually randomized.</p>
+
+        <h4>Root Cause 2: Shallow Copy Instead of Deep Copy</h4>
+
+<pre><code>pkt_seq_item pkt;
+pkt_seq_item pkt_copy;
+
+pkt = pkt_seq_item::type_id::create("pkt");
+pkt.randomize();
+
+pkt_copy = pkt;  // This is a HANDLE copy, not an object copy!
+                  // Both handles point to the same object.
+                  // If you later modify pkt, pkt_copy "changes" too.
+
+// Later, pkt gets re-randomized or modified...
+pkt.randomize();  // Now pkt_copy's "values" changed too
+                  // because they are the SAME object</code></pre>
+
+        <p><strong>Fix:</strong> Use <code>.copy()</code> for deep copies:</p>
+
+<pre><code>pkt_copy = pkt_seq_item::type_id::create("pkt_copy");
+pkt_copy.copy(pkt);  // Deep copy — separate object with same values</code></pre>
+
+        <h4>Root Cause 3: Field Macros Missing, Manual Methods Not Implemented</h4>
+
+        <p>If you use <code>uvm_object_utils</code> (without <code>_begin/_end</code>) and don't implement
+        <code>convert2string</code>, the default print will show minimal information that might look
+        like "all zeros" depending on the printer configuration.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 2.10 Deep Dive: Shallow vs. Deep Copy -->
+<h2>2.10 Deep Dive: Shallow vs. Deep Copy</h2>
+
+<p>This is one of the most common bugs in UVM testbenches. Let's make sure you understand
+it thoroughly.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 660 520" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrowL2b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+      </marker>
+    </defs>
+    <!-- Section 1: Handle Assignment -->
+    <text x="280" y="22" fill="#0969da" font-size="14" font-weight="bold" text-anchor="middle">HANDLE ASSIGNMENT (shallow copy)</text>
+    <text x="280" y="42" fill="#656d76" font-size="11" text-anchor="middle">b = a;  // b and a point to the SAME object</text>
+    <!-- Handle a -->
+    <rect x="40" y="60" width="80" height="34" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="80" y="82" fill="#1f2328" font-size="13" font-weight="bold" text-anchor="middle">a</text>
+    <!-- Handle b -->
+    <rect x="40" y="110" width="80" height="34" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="80" y="132" fill="#1f2328" font-size="13" font-weight="bold" text-anchor="middle">b</text>
+    <!-- Object (shared) -->
+    <rect x="220" y="60" width="240" height="90" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="340" y="82" fill="#0969da" font-size="12" font-weight="bold" text-anchor="middle">pkt_seq_item</text>
+    <text x="340" y="100" fill="#1f2328" font-size="11" text-anchor="middle">src_addr = 0x03</text>
+    <text x="340" y="116" fill="#1f2328" font-size="11" text-anchor="middle">dst_addr = 0x07</text>
+    <text x="340" y="132" fill="#1f2328" font-size="11" text-anchor="middle">payload = {AA, BB}</text>
+    <!-- Arrows from handles to object -->
+    <line x1="120" y1="77" x2="216" y2="85" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL2b)"/>
+    <line x1="120" y1="127" x2="216" y2="120" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL2b)"/>
+    <!-- Warning -->
+    <rect x="490" y="90" width="160" height="30" rx="4" fill="rgba(255,100,100,0.15)" stroke="#cf222e" stroke-width="1"/>
+    <text x="570" y="110" fill="#cf222e" font-size="11" font-weight="bold" text-anchor="middle">Same object!</text>
+    <!-- Separator -->
+    <line x1="20" y1="190" x2="640" y2="190" stroke="#d0d7de" stroke-width="1" stroke-dasharray="6,4"/>
+    <!-- Section 2: Deep Copy -->
+    <text x="280" y="220" fill="#0969da" font-size="14" font-weight="bold" text-anchor="middle">DEEP COPY</text>
+    <text x="280" y="240" fill="#656d76" font-size="11" text-anchor="middle">b = create("b"); b.copy(a);  // separate object with same values</text>
+    <!-- Handle a -->
+    <rect x="40" y="260" width="80" height="34" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="80" y="282" fill="#1f2328" font-size="13" font-weight="bold" text-anchor="middle">a</text>
+    <!-- Object a -->
+    <rect x="220" y="260" width="240" height="90" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="340" y="282" fill="#0969da" font-size="12" font-weight="bold" text-anchor="middle">pkt_seq_item</text>
+    <text x="340" y="300" fill="#1f2328" font-size="11" text-anchor="middle">src_addr = 0x03</text>
+    <text x="340" y="316" fill="#1f2328" font-size="11" text-anchor="middle">dst_addr = 0x07</text>
+    <text x="340" y="332" fill="#1f2328" font-size="11" text-anchor="middle">payload = {AA, BB}</text>
+    <line x1="120" y1="277" x2="216" y2="290" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL2b)"/>
+    <!-- Handle b -->
+    <rect x="40" y="380" width="80" height="34" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="80" y="402" fill="#1f2328" font-size="13" font-weight="bold" text-anchor="middle">b</text>
+    <!-- Object b -->
+    <rect x="220" y="380" width="240" height="90" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="340" y="402" fill="#0969da" font-size="12" font-weight="bold" text-anchor="middle">pkt_seq_item</text>
+    <text x="340" y="420" fill="#1f2328" font-size="11" text-anchor="middle">src_addr = 0x03</text>
+    <text x="340" y="436" fill="#1f2328" font-size="11" text-anchor="middle">dst_addr = 0x07</text>
+    <text x="340" y="452" fill="#1f2328" font-size="11" text-anchor="middle">payload = {AA, BB}</text>
+    <line x1="120" y1="397" x2="216" y2="410" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL2b)"/>
+    <!-- Success label -->
+    <rect x="490" y="330" width="160" height="30" rx="4" fill="rgba(63,185,80,0.15)" stroke="#1a7f37" stroke-width="1"/>
+    <text x="570" y="350" fill="#1a7f37" font-size="11" font-weight="bold" text-anchor="middle">Independent objects</text>
+    <text x="570" y="400" fill="#656d76" font-size="10" text-anchor="middle">(same values,</text>
+    <text x="570" y="414" fill="#656d76" font-size="10" text-anchor="middle">different object)</text>
+  </svg>
+  <div class="diagram-caption">Handle assignment vs. deep copy: handle assignment creates two references to the same object, while deep copy creates independent objects.</div>
+</div>
+
+<h3>The Dynamic Array Trap</h3>
+
+<p>Even if you correctly implement <code>do_copy</code> for scalar fields, dynamic arrays need
+special handling:</p>
+
+<pre><code>// WRONG: shallow copy of the array
+this.payload = rhs_cast.payload;  // Both point to the same array memory!
+
+// RIGHT: deep copy — allocate new array and copy contents
+this.payload = new[rhs_cast.payload.size()](rhs_cast.payload);</code></pre>
+
+<p>Our <code>pkt_seq_item</code> does this correctly in its <code>do_copy</code>:</p>
+<pre><code>this.payload = new[rhs_cast.payload.size()](rhs_cast.payload);</code></pre>
+
+<!-- 2.11 Common Misunderstanding: Field Macro Performance -->
+<h2>2.11 Common Misunderstanding: Field Macro Performance</h2>
+
+<blockquote>"The field macros are convenient, so I'll just use them everywhere."</blockquote>
+
+<p>Here's what the field macros actually expand into (simplified):</p>
+
+<pre><code>// What you write:
+`uvm_field_int(src_addr, UVM_ALL_ON)
+
+// What the preprocessor generates (roughly):
+case ("src_addr")
+  // ... string comparison at runtime ...
+  if (what == UVM_COPY) begin
+    // ... type checking, flag checking, actual copy ...
+  end
+  if (what == UVM_COMPARE) begin
+    // ... type checking, flag checking, actual compare ...
+  end
+  if (what == UVM_PRINT) begin
+    // ... type checking, flag checking, formatting, printing ...
+  end
+  if (what == UVM_PACK) begin
+    // ... similar ...
+  end
+  // ... and unpack, record, etc.
+endcase</code></pre>
+
+<p>Every time you call <code>copy</code>, <code>compare</code>, or <code>print</code>, the macro-generated code:</p>
+<ol>
+  <li>Iterates through ALL registered fields</li>
+  <li>Does string comparisons to find each field</li>
+  <li>Checks flags for each operation</li>
+  <li>Performs type-dependent operations</li>
+</ol>
+
+<p>For a scoreboard comparing millions of transactions, this overhead adds up. Manual
+<code>do_compare</code> is a direct function call &mdash; no string matching, no flag checking.</p>
+
+<blockquote>
+  <strong>The guideline:</strong> Use field macros during initial development. Profile your
+  simulation. If transaction operations show up in the performance profile, switch to
+  manual methods. Our codebase shows the hybrid approach &mdash; macros for convenience,
+  manual overrides where it matters.
+</blockquote>
+
+<!-- 2.12 Checkpoint Quiz -->
+<h2>2.12 Checkpoint Quiz</h2>
+
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> What is the correct base class for a transaction in UVM?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> <code>uvm_component</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> <code>uvm_object</code></div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">c</span> <code>uvm_sequence_item</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> <code>uvm_transaction</code></div>
+    </div>
+    <div class="quiz-explanation"><strong>c)</strong> <code>uvm_sequence_item</code>. While technically <code>uvm_object</code> or <code>uvm_transaction</code>
+    would compile, <code>uvm_sequence_item</code> is the correct base class because it provides the
+    hooks needed for sequencer-driver communication.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> When is <code>post_randomize()</code> called?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Before <code>randomize()</code> solves the constraints</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> After a successful <code>randomize()</code> call</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Only when explicitly called by the user</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> During <code>build_phase</code></div>
+    </div>
+    <div class="quiz-explanation"><strong>b)</strong> <code>post_randomize()</code> is called automatically by the SystemVerilog runtime
+    after <code>randomize()</code> successfully solves all constraints. If randomization fails,
+    <code>post_randomize()</code> is NOT called.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> What does the <code>:/</code> operator do in a <code>dist</code> constraint?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Gives full weight to each value in the range</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> Distributes total weight evenly across the range</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Generates values in sequential order</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> Excludes values from the range</div>
+    </div>
+    <div class="quiz-explanation"><strong>b)</strong> <code>:/</code> distributes the total weight evenly across all values in the range.
+    So <code>[1:10] :/ 40</code> gives each value a weight of 4. The <code>:=</code> operator would give each
+    value the full weight of 40.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> What registration macro should a sequence item use?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> <code>uvm_component_utils</code></div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> <code>uvm_object_utils</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> <code>uvm_sequence_utils</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> <code>uvm_item_utils</code></div>
+    </div>
+    <div class="quiz-explanation"><strong>b)</strong> <code>uvm_object_utils</code>. Sequence items are UVM objects (data), not components.
+    <code>uvm_component_utils</code> would be wrong and would require a parent argument in the
+    constructor.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> Which is a deep copy of a UVM object?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> <code>b = a;</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> <code>b.copy(a);</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> <code>b = a.clone();</code></div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">d</span> Both b and c</div>
+    </div>
+    <div class="quiz-explanation"><strong>d)</strong> Both <code>b.copy(a)</code> and <code>b = a.clone()</code> create deep copies, but with a subtle
+    difference: <code>copy()</code> requires <code>b</code> to already exist, while <code>clone()</code> creates a new
+    object and returns it. Note that <code>clone()</code> returns a <code>uvm_object</code> handle, so you'd
+    need a <code>$cast</code> to get back to the specific type.</div>
+  </div>
+</div>
+
+<!-- 2.13 Extension: Pack and Unpack -->
+<h2>2.13 Extension: Pack and Unpack</h2>
+
+<p>When you need to convert a transaction to/from a bit stream (for protocols that
+transmit serial data), UVM provides <code>pack</code> and <code>unpack</code> methods.</p>
+
+<pre><code>// Pack a transaction into a bit array
+bit bitstream[];
+pkt.pack(bitstream);
+
+// Unpack a bit array back into a transaction
+pkt_seq_item pkt2 = pkt_seq_item::type_id::create("pkt2");
+pkt2.unpack(bitstream);</code></pre>
+
+<p>The field macros provide automatic pack/unpack, but for custom protocols you'd
+override <code>do_pack</code> and <code>do_unpack</code>:</p>
+
+<pre><code>virtual function void do_pack(uvm_packer packer);
+  super.do_pack(packer);
+  packer.pack_field_int(src_addr, 8);
+  packer.pack_field_int(dst_addr, 8);
+  foreach (payload[i])
+    packer.pack_field_int(payload[i], 8);
+  packer.pack_field_int(crc, 8);
+endfunction</code></pre>
+
+<p><strong>When would you need this?</strong> If your DUT receives data as a serial bitstream
+(SPI, UART, Ethernet), the driver needs to convert the transaction object into
+the bit sequence that goes on the wire.</p>
+
+<!-- 2.14 Common Pitfalls Summary -->
+<h2>2.14 Common Pitfalls Summary</h2>
+
+<table>
+  <thead>
+    <tr><th>Pitfall</th><th>Symptom</th><th>Fix</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Missing <code>uvm_object_utils</code></td><td><code>type_id</code> doesn't exist, factory breaks</td><td>Always register with <code>uvm_object_utils</code></td></tr>
+    <tr><td>Using <code>:=</code> instead of <code>:/</code> in dist</td><td>Skewed distribution, wrong probabilities</td><td><code>:/</code> = share weight, <code>:=</code> = each gets full weight</td></tr>
+    <tr><td>Handle copy instead of deep copy</td><td>"Phantom" field changes across objects</td><td>Use <code>.copy()</code> or <code>.clone()</code></td></tr>
+    <tr><td><code>post_randomize</code> depends on field order</td><td>Works by coincidence, fails on refactor</td><td>Only use fields that are already randomized</td></tr>
+    <tr><td>Forgetting dynamic array deep copy</td><td>Modifying one object corrupts another</td><td>Use <code>new[size](source)</code> in <code>do_copy</code></td></tr>
+    <tr><td>Making CRC a <code>rand</code> field</td><td>Solver may find infeasible constraints</td><td>Use <code>post_randomize</code> for computed fields</td></tr>
+  </tbody>
+</table>
+
+<!-- Bottom nav -->
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-1" onclick="UVMTutorial.navigateToLesson(1);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn" href="#lesson-3" onclick="UVMTutorial.navigateToLesson(3);return false">Next &rarr;</a>
+</div>

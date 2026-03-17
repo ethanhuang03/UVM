@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="500" height="500">
+  <style>
+    text { font-family: Inter, system-ui, sans-serif; fill: #1f2328; }
+    .phase { font-size: 12px; font-weight: 600; }
+    .desc { font-size: 9px; opacity: 0.6; }
+    .section { font-size: 10px; font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="ph-arr" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#0969da"/></marker>
+    <marker id="ph-arr-g" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#1a7f37"/></marker>
+  </defs>
+
+  <!-- Section labels -->
+  <!-- No sim time bracket -->
+  <line x1="30" y1="30" x2="30" y2="215" stroke="#0969da" stroke-width="2" opacity="0.5"/>
+  <line x1="30" y1="30" x2="40" y2="30" stroke="#0969da" stroke-width="2" opacity="0.5"/>
+  <line x1="30" y1="215" x2="40" y2="215" stroke="#0969da" stroke-width="2" opacity="0.5"/>
+  <text x="22" y="125" class="section" fill="#0969da" text-anchor="middle" transform="rotate(-90,22,125)">Build Time (no sim time)</text>
+
+  <!-- Sim time bracket -->
+  <line x1="30" y1="235" x2="30" y2="330" stroke="#1a7f37" stroke-width="2" opacity="0.5"/>
+  <line x1="30" y1="235" x2="40" y2="235" stroke="#1a7f37" stroke-width="2" opacity="0.5"/>
+  <line x1="30" y1="330" x2="40" y2="330" stroke="#1a7f37" stroke-width="2" opacity="0.5"/>
+  <text x="22" y="285" class="section" fill="#1a7f37" text-anchor="middle" transform="rotate(-90,22,285)">Sim Time</text>
+
+  <!-- Cleanup bracket -->
+  <line x1="30" y1="350" x2="30" y2="470" stroke="#9a6700" stroke-width="2" opacity="0.5"/>
+  <line x1="30" y1="350" x2="40" y2="350" stroke="#9a6700" stroke-width="2" opacity="0.5"/>
+  <line x1="30" y1="470" x2="40" y2="470" stroke="#9a6700" stroke-width="2" opacity="0.5"/>
+  <text x="22" y="410" class="section" fill="#9a6700" text-anchor="middle" transform="rotate(-90,22,410)">Cleanup</text>
+
+  <!-- Phase boxes -->
+  <!-- build_phase -->
+  <rect x="60" y="20" width="200" height="36" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+  <text x="160" y="38" class="phase" text-anchor="middle" fill="#0969da">build_phase</text>
+  <text x="160" y="50" class="desc" text-anchor="middle">Create components</text>
+  <text x="280" y="42" class="desc" fill="#0969da">top-down</text>
+
+  <!-- Arrow -->
+  <line x1="160" y1="56" x2="160" y2="70" stroke="#0969da" stroke-width="1.5" marker-end="url(#ph-arr)"/>
+
+  <!-- connect_phase -->
+  <rect x="60" y="72" width="200" height="36" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+  <text x="160" y="90" class="phase" text-anchor="middle" fill="#0969da">connect_phase</text>
+  <text x="160" y="102" class="desc" text-anchor="middle">Wire TLM ports</text>
+  <text x="280" y="94" class="desc" fill="#0969da">bottom-up</text>
+
+  <line x1="160" y1="108" x2="160" y2="122" stroke="#0969da" stroke-width="1.5" marker-end="url(#ph-arr)"/>
+
+  <!-- end_of_elaboration -->
+  <rect x="60" y="124" width="200" height="36" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.2"/>
+  <text x="160" y="142" class="phase" text-anchor="middle" opacity="0.7">end_of_elaboration</text>
+  <text x="160" y="154" class="desc" text-anchor="middle">Final adjustments</text>
+
+  <line x1="160" y1="160" x2="160" y2="174" stroke="#0969da" stroke-width="1.5" marker-end="url(#ph-arr)"/>
+
+  <!-- start_of_simulation -->
+  <rect x="60" y="176" width="200" height="36" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.2"/>
+  <text x="160" y="194" class="phase" text-anchor="middle" opacity="0.7">start_of_simulation</text>
+  <text x="160" y="206" class="desc" text-anchor="middle">Display topology</text>
+
+  <line x1="160" y1="212" x2="160" y2="232" stroke="#1a7f37" stroke-width="2" marker-end="url(#ph-arr-g)"/>
+
+  <!-- run_phase (highlighted) -->
+  <rect x="50" y="234" width="280" height="55" rx="6" fill="#1a7f37" fill-opacity="0.12" stroke="#1a7f37" stroke-width="2.5"/>
+  <text x="190" y="256" class="phase" text-anchor="middle" fill="#1a7f37" font-size="14">run_phase</text>
+  <text x="190" y="273" text-anchor="middle" fill="#1a7f37" font-size="10">Simulation time advances here</text>
+  <text x="190" y="285" class="desc" text-anchor="middle" fill="#1a7f37">Drives stimulus, monitors, checks</text>
+  <!-- Pulsing indicator -->
+  <circle cx="65" cy="261" r="5" fill="#1a7f37" opacity="0.6"/>
+  <circle cx="65" cy="261" r="8" fill="none" stroke="#1a7f37" stroke-width="1" opacity="0.3"/>
+
+  <text x="350" y="262" class="desc" fill="#1a7f37">All run_phase</text>
+  <text x="350" y="274" class="desc" fill="#1a7f37">tasks execute</text>
+  <text x="350" y="286" class="desc" fill="#1a7f37">in parallel</text>
+
+  <line x1="160" y1="289" x2="160" y2="348" stroke="#9a6700" stroke-width="1.5" marker-end="url(#ph-arr)"/>
+
+  <!-- extract_phase -->
+  <rect x="60" y="350" width="200" height="36" rx="6" fill="#f8f9fa" stroke="#9a6700" stroke-width="1.2"/>
+  <text x="160" y="368" class="phase" text-anchor="middle" fill="#9a6700">extract_phase</text>
+  <text x="160" y="380" class="desc" text-anchor="middle">Collect results</text>
+
+  <line x1="160" y1="386" x2="160" y2="396" stroke="#9a6700" stroke-width="1.5" marker-end="url(#ph-arr)"/>
+
+  <!-- check_phase -->
+  <rect x="60" y="398" width="200" height="36" rx="6" fill="#f8f9fa" stroke="#9a6700" stroke-width="1.2"/>
+  <text x="160" y="416" class="phase" text-anchor="middle" fill="#9a6700">check_phase</text>
+  <text x="160" y="428" class="desc" text-anchor="middle">Verify correctness</text>
+
+  <line x1="160" y1="434" x2="160" y2="444" stroke="#9a6700" stroke-width="1.5" marker-end="url(#ph-arr)"/>
+
+  <!-- report_phase -->
+  <rect x="60" y="446" width="200" height="36" rx="6" fill="#f8f9fa" stroke="#9a6700" stroke-width="1.2"/>
+  <text x="160" y="464" class="phase" text-anchor="middle" fill="#9a6700">report_phase</text>
+  <text x="160" y="476" class="desc" text-anchor="middle">Print summary</text>
+
+  <!-- Title -->
+  <text x="400" y="490" class="desc" text-anchor="middle" font-size="10" opacity="0.4">UVM Phase Execution Order</text>
+</svg>

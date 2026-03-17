@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 200" width="600" height="200">
+  <style>
+    text { font-family: Inter, system-ui, sans-serif; fill: #1f2328; }
+    .title { font-size: 12px; font-weight: 600; }
+    .label { font-size: 10px; }
+    .small { font-size: 9px; opacity: 0.6; }
+    .pct { font-size: 14px; font-weight: 700; }
+  </style>
+
+  <!-- Directed Tests -->
+  <text x="20" y="20" class="title" fill="#9a6700">Directed Tests</text>
+  <text x="200" y="20" class="small" fill="#9a6700" opacity="0.8">Manual, one-scenario-at-a-time</text>
+
+  <!-- Coverage bar background -->
+  <rect x="20" y="30" width="460" height="40" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+
+  <!-- Coverage blocks (scattered, ~20%) -->
+  <rect x="22" y="32" width="30" height="36" rx="3" fill="#9a6700" fill-opacity="0.3"/>
+  <rect x="70" y="32" width="25" height="36" rx="3" fill="#9a6700" fill-opacity="0.3"/>
+  <rect x="130" y="32" width="20" height="36" rx="3" fill="#9a6700" fill-opacity="0.3"/>
+  <rect x="200" y="32" width="15" height="36" rx="3" fill="#9a6700" fill-opacity="0.3"/>
+  <rect x="290" y="32" width="10" height="36" rx="3" fill="#9a6700" fill-opacity="0.3"/>
+  <!-- Labels in blocks -->
+  <text x="37" y="55" font-size="7" text-anchor="middle" fill="#9a6700" font-family="Inter, system-ui, sans-serif">test1</text>
+  <text x="82" y="55" font-size="7" text-anchor="middle" fill="#9a6700" font-family="Inter, system-ui, sans-serif">test2</text>
+  <text x="140" y="55" font-size="7" text-anchor="middle" fill="#9a6700" font-family="Inter, system-ui, sans-serif">test3</text>
+  <text x="207" y="55" font-size="7" text-anchor="middle" fill="#9a6700" font-family="Inter, system-ui, sans-serif">t4</text>
+  <text x="295" y="55" font-size="7" text-anchor="middle" fill="#9a6700" font-family="Inter, system-ui, sans-serif">t5</text>
+
+  <!-- Percentage -->
+  <text x="510" y="48" class="pct" fill="#9a6700">~20%</text>
+  <text x="510" y="62" class="small" fill="#9a6700" opacity="0.8">coverage</text>
+
+  <!-- Effort annotation -->
+  <text x="350" y="84" class="small" fill="#9a6700" opacity="0.7">Each test requires significant manual effort to write</text>
+
+  <!-- Constrained Random -->
+  <text x="20" y="112" class="title" fill="#1a7f37">Constrained-Random Tests</text>
+  <text x="260" y="112" class="small" fill="#1a7f37" opacity="0.8">Automated, explores state space</text>
+
+  <!-- Coverage bar background -->
+  <rect x="20" y="122" width="460" height="40" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+
+  <!-- Wide coverage area -->
+  <rect x="22" y="124" width="390" height="36" rx="4" fill="#1a7f37" fill-opacity="0.2"/>
+  <!-- Some extra discovered areas -->
+  <rect x="415" y="124" width="30" height="36" rx="3" fill="#1a7f37" fill-opacity="0.15"/>
+  <rect x="450" y="124" width="15" height="36" rx="3" fill="#1a7f37" fill-opacity="0.1"/>
+
+  <!-- Pattern inside showing randomness -->
+  <g opacity="0.4">
+    <circle cx="50" cy="142" r="3" fill="#1a7f37"/>
+    <circle cx="80" cy="135" r="2" fill="#1a7f37"/>
+    <circle cx="120" cy="148" r="3" fill="#1a7f37"/>
+    <circle cx="160" cy="138" r="2" fill="#1a7f37"/>
+    <circle cx="200" cy="145" r="3" fill="#1a7f37"/>
+    <circle cx="240" cy="133" r="2" fill="#1a7f37"/>
+    <circle cx="270" cy="142" r="3" fill="#1a7f37"/>
+    <circle cx="310" cy="137" r="2" fill="#1a7f37"/>
+    <circle cx="350" cy="148" r="3" fill="#1a7f37"/>
+    <circle cx="380" cy="140" r="2" fill="#1a7f37"/>
+  </g>
+
+  <!-- Percentage -->
+  <text x="510" y="140" class="pct" fill="#1a7f37">~85%</text>
+  <text x="510" y="154" class="small" fill="#1a7f37" opacity="0.8">coverage</text>
+
+  <!-- Effort annotation -->
+  <text x="350" y="176" class="small" fill="#1a7f37" opacity="0.7">Fewer tests cover much more -- finds unexpected corner cases</text>
+
+  <!-- Bottom comparison -->
+  <rect x="100" y="185" width="400" height="12" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="0.5"/>
+  <rect x="100" y="185" width="80" height="12" rx="3" fill="#9a6700" fill-opacity="0.3"/>
+  <rect x="100" y="185" width="340" height="12" rx="3" fill="#1a7f37" fill-opacity="0.15"/>
+  <text x="50" y="195" class="small" text-anchor="middle">0%</text>
+  <text x="550" y="195" class="small" text-anchor="middle">100%</text>
+</svg>

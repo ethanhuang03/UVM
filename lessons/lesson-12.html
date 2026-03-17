@@ -1,0 +1,1071 @@
+<!-- Lesson 12 content -->
+<h1>Lesson 12: Callbacks, Objections, and Phases &mdash; Advanced UVM Mechanics</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 60-80 minutes</span>
+  <span><strong>Prerequisites:</strong> Lessons 0-11 (Agents, Environments, RAL)</span>
+</div>
+
+<p>You have built agents, environments, and sequences. Your testbench runs and
+produces results. But you have probably also encountered mysterious behaviors:
+simulations that end before any packets are sent, tests that hang forever, or
+situations where you want to inject errors into a driver without editing its
+source code.</p>
+
+<p>This lesson covers three mechanisms that underpin every UVM simulation:</p>
+
+<ol>
+  <li><strong>Phases</strong> &mdash; the lifecycle events that orchestrate build, run, and cleanup.</li>
+  <li><strong>Objections</strong> &mdash; the handshake that tells UVM &ldquo;we are not done yet.&rdquo;</li>
+  <li><strong>Callbacks</strong> &mdash; the extension hooks that let you modify behavior without touching existing code.</li>
+</ol>
+
+<p>By the end, you will understand precisely how a UVM simulation starts and stops,
+and you will be able to extend any component's behavior without subclassing it.</p>
+
+<h2>12.1 UVM Phases Deep Dive</h2>
+
+<p>Every UVM component goes through a well-defined sequence of phases. Think of
+them as a concert: setup, soundcheck, performance, and teardown.</p>
+
+<h3>The Complete Phase Sequence</h3>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 520 400" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Build Phases -->
+    <text x="20" y="18" fill="#0969da" font-weight="700" font-size="13">BUILD PHASES (top-down)</text>
+    <rect x="20" y="26" width="320" height="80" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="40" y="48" fill="#1f2328">build_phase</text>
+    <text x="40" y="66" fill="#1f2328">connect_phase</text>
+    <text x="40" y="84" fill="#1f2328">end_of_elaboration_phase</text>
+    <text x="360" y="48" fill="#656d76" font-size="11">No (function)</text>
+    <text x="360" y="66" fill="#656d76" font-size="11">No (function)</text>
+    <text x="360" y="84" fill="#656d76" font-size="11">No (function)</text>
+    <!-- Run-Time Phases -->
+    <text x="20" y="128" fill="#0969da" font-weight="700" font-size="13">RUN-TIME PHASES</text>
+    <rect x="20" y="136" width="320" height="150" rx="6" fill="rgba(88,166,255,0.08)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="40" y="156" fill="#1f2328">start_of_simulation_phase</text>
+    <text x="360" y="156" fill="#656d76" font-size="11">No (function)</text>
+    <rect x="40" y="168" width="280" height="28" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="180" y="187" fill="#0969da" text-anchor="middle" font-weight="700">run_phase</text>
+    <text x="360" y="187" fill="#3ac16e" font-size="11" font-weight="600">YES (task)</text>
+    <text x="60" y="216" fill="#656d76" font-size="10">(runs in parallel with:)</text>
+    <text x="60" y="234" fill="#1f2328">reset_phase</text>
+    <text x="360" y="234" fill="#3ac16e" font-size="11">YES (task)</text>
+    <text x="60" y="250" fill="#1f2328">configure_phase</text>
+    <text x="360" y="250" fill="#3ac16e" font-size="11">YES (task)</text>
+    <text x="60" y="266" fill="#1f2328">main_phase</text>
+    <text x="360" y="266" fill="#3ac16e" font-size="11">YES (task)</text>
+    <text x="60" y="282" fill="#1f2328">shutdown_phase</text>
+    <text x="360" y="282" fill="#3ac16e" font-size="11">YES (task)</text>
+    <!-- Cleanup Phases -->
+    <text x="20" y="310" fill="#0969da" font-weight="700" font-size="13">CLEANUP PHASES (bottom-up)</text>
+    <rect x="20" y="318" width="320" height="80" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="40" y="340" fill="#1f2328">extract_phase</text>
+    <text x="40" y="356" fill="#1f2328">check_phase</text>
+    <text x="40" y="372" fill="#1f2328">report_phase / final_phase</text>
+    <text x="360" y="340" fill="#656d76" font-size="11">No (function)</text>
+    <text x="360" y="356" fill="#656d76" font-size="11">No (function)</text>
+    <text x="360" y="372" fill="#656d76" font-size="11">No (function)</text>
+  </svg>
+  <div class="diagram-caption">Complete UVM phase sequence</div>
+</div>
+
+<h3>Common vs. Runtime Phases</h3>
+
+<p>UVM defines two overlapping sets of phases during simulation:</p>
+
+<ul>
+  <li><strong><code>run_phase</code></strong> &mdash; The &ldquo;common&rdquo; runtime phase. It executes as a single task
+    from start to finish. Most testbenches use only this phase.</li>
+  <li><strong>Runtime sub-phases</strong> (<code>reset_phase</code>, <code>configure_phase</code>, <code>main_phase</code>,
+    <code>shutdown_phase</code>) &mdash; Finer-grained phases that run <strong>in parallel</strong> with
+    <code>run_phase</code>. They execute in sequence relative to each other.</li>
+</ul>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 150" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow12a" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <text x="10" y="16" fill="#656d76">Time</text>
+    <line x1="42" y1="12" x2="540" y2="12" stroke="#d0d7de" stroke-width="1" marker-end="url(#arrow12a)"/>
+    <!-- run_phase -->
+    <text x="10" y="44" fill="#1f2328" font-weight="600" font-size="11">run_phase:</text>
+    <rect x="120" y="30" width="400" height="22" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <!-- reset_phase -->
+    <text x="10" y="80" fill="#1f2328" font-size="11">reset_phase:</text>
+    <rect x="120" y="66" width="80" height="20" rx="4" fill="rgba(240,136,62,0.2)" stroke="#f0883e" stroke-width="1"/>
+    <!-- configure_phase -->
+    <text x="10" y="100" fill="#1f2328" font-size="11">configure_phase:</text>
+    <rect x="200" y="86" width="100" height="20" rx="4" fill="rgba(240,136,62,0.2)" stroke="#f0883e" stroke-width="1"/>
+    <!-- main_phase -->
+    <text x="10" y="120" fill="#1f2328" font-size="11">main_phase:</text>
+    <rect x="300" y="106" width="140" height="20" rx="4" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <!-- shutdown_phase -->
+    <text x="10" y="140" fill="#1f2328" font-size="11">shutdown_phase:</text>
+    <rect x="440" y="126" width="80" height="20" rx="4" fill="rgba(240,136,62,0.2)" stroke="#f0883e" stroke-width="1"/>
+  </svg>
+  <div class="diagram-caption">run_phase runs in parallel with the runtime sub-phases</div>
+</div>
+
+<h3>Which Should You Use?</h3>
+
+<p><strong>Use <code>run_phase</code> for most testbenches.</strong> It is simpler and sufficient for 90%
+of use cases.</p>
+
+<p><strong>Use sub-phases when</strong> you have complex startup sequences:</p>
+<ul>
+  <li><code>reset_phase</code> for driving and releasing reset</li>
+  <li><code>configure_phase</code> for programming DUT registers via APB/RAL</li>
+  <li><code>main_phase</code> for sending stimulus and checking results</li>
+  <li><code>shutdown_phase</code> for drain time and final checks</li>
+</ul>
+
+<h3>Phase Execution Order</h3>
+
+<table>
+  <thead>
+    <tr><th>Phase Group</th><th>Direction</th><th>Meaning</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Build phases</td><td>Top-down</td><td>Parents build before children (so they can configure children)</td></tr>
+    <tr><td>Connect phases</td><td>Bottom-up</td><td>Children are connected before parents (so parent can verify connections)</td></tr>
+    <tr><td>Run phases</td><td>Parallel</td><td>All components run simultaneously</td></tr>
+    <tr><td>Cleanup phases</td><td>Bottom-up</td><td>Children report before parents (so parents can aggregate)</td></tr>
+  </tbody>
+</table>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall: Phase Direction Matters</div>
+  <div class="pitfall-content">
+    <p>In <code>build_phase</code> (top-down), the environment's <code>build_phase</code> runs before the
+    agent's. This is why you can call <code>uvm_config_db::set()</code> in the environment and
+    the agent will find it in its own <code>build_phase</code>.</p>
+    <p>In <code>connect_phase</code> (bottom-up), children connect first. This means the monitor's
+    analysis port exists before the environment tries to connect it to the scoreboard.</p>
+    <p>If you try to access a child component's port in <code>build_phase</code>, it may not exist
+    yet. Always do connections in <code>connect_phase</code>.</p>
+  </div>
+</div>
+
+<h2>12.2 Phase Domains and Jumping</h2>
+
+<h3>Phase Domains</h3>
+
+<p>A <strong>phase domain</strong> is a group of components that share the same phase schedule.
+By default, all components are in the <code>common</code> domain. You can create separate
+domains for components that need independent phase control.</p>
+
+<p>This is an advanced feature rarely used in block-level verification but useful
+in system-level environments where different subsystems might reset independently.</p>
+
+<h3>Phase Jumping</h3>
+
+<p>UVM allows jumping backward to a previous phase (e.g., from <code>main_phase</code> back
+to <code>reset_phase</code>) to implement reset-during-test scenarios:</p>
+
+<pre><code>virtual task main_phase(uvm_phase phase);
+    // ... stimulus ...
+
+    // Detect a mid-simulation reset request
+    if (need_reset) begin
+        phase.jump(uvm_reset_phase::get());
+        // Execution will restart from reset_phase
+    end
+endtask</code></pre>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall: Phase Jumping Is Rarely the Right Answer</div>
+  <div class="pitfall-content">
+    <p>Phase jumping is powerful but fragile. Most teams implement reset handling
+    through sequences and configuration rather than phase jumps. If you find
+    yourself reaching for <code>phase.jump()</code>, consider whether a reset sequence
+    running on the virtual sequencer would be simpler.</p>
+  </div>
+</div>
+
+<h2>12.3 The Objection Mechanism</h2>
+
+<h3>The Central Question: &ldquo;When Is the Simulation Done?&rdquo;</h3>
+
+<p>UVM uses an <strong>objection</strong> mechanism to answer this question. Think of it as a
+voting system:</p>
+
+<ul>
+  <li>Any component can <strong>raise an objection</strong>: &ldquo;I am not done yet &mdash; do not end.&rdquo;</li>
+  <li>When that component finishes, it <strong>drops the objection</strong>: &ldquo;I am done.&rdquo;</li>
+  <li>The phase ends when <strong>all objections for that phase have been dropped</strong>.</li>
+</ul>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 140" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Component A -->
+    <text x="10" y="24" fill="#1f2328" font-weight="600" font-size="11">Component A:</text>
+    <rect x="130" y="12" width="30" height="18" rx="3" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="145" y="25" fill="#3ac16e" text-anchor="middle" font-size="9">raise</text>
+    <rect x="160" y="18" width="120" height="6" rx="2" fill="#0969da"/>
+    <rect x="280" y="12" width="30" height="18" rx="3" fill="rgba(248,81,73,0.2)" stroke="#cf222e" stroke-width="1"/>
+    <text x="295" y="25" fill="#cf222e" text-anchor="middle" font-size="9">drop</text>
+    <!-- Component B -->
+    <text x="10" y="52" fill="#1f2328" font-weight="600" font-size="11">Component B:</text>
+    <rect x="160" y="40" width="30" height="18" rx="3" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="175" y="53" fill="#3ac16e" text-anchor="middle" font-size="9">raise</text>
+    <rect x="190" y="46" width="180" height="6" rx="2" fill="#0969da"/>
+    <rect x="370" y="40" width="30" height="18" rx="3" fill="rgba(248,81,73,0.2)" stroke="#cf222e" stroke-width="1"/>
+    <text x="385" y="53" fill="#cf222e" text-anchor="middle" font-size="9">drop</text>
+    <!-- Phase bar -->
+    <text x="10" y="84" fill="#1f2328" font-weight="600" font-size="11">Phase:</text>
+    <rect x="130" y="72" width="270" height="20" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <rect x="400" y="72" width="80" height="20" rx="4" fill="rgba(240,136,62,0.15)" stroke="#f0883e" stroke-width="1" stroke-dasharray="4,2"/>
+    <text x="440" y="86" fill="#f0883e" text-anchor="middle" font-size="9">drain_time</text>
+    <!-- Labels -->
+    <line x1="130" y1="92" x2="130" y2="108" stroke="#d0d7de" stroke-width="1"/>
+    <text x="130" y="120" fill="#656d76" text-anchor="middle" font-size="9">First objection</text>
+    <text x="130" y="132" fill="#656d76" text-anchor="middle" font-size="9">raised</text>
+    <line x1="400" y1="92" x2="400" y2="108" stroke="#d0d7de" stroke-width="1"/>
+    <text x="400" y="120" fill="#656d76" text-anchor="middle" font-size="9">Last objection</text>
+    <text x="400" y="132" fill="#656d76" text-anchor="middle" font-size="9">dropped</text>
+    <line x1="480" y1="92" x2="480" y2="108" stroke="#d0d7de" stroke-width="1"/>
+    <text x="480" y="120" fill="#656d76" text-anchor="middle" font-size="9">Phase ends</text>
+  </svg>
+  <div class="diagram-caption">Objection lifecycle: phase ends after last drop plus drain time</div>
+</div>
+
+<h3>Basic Usage</h3>
+
+<pre><code>class my_test extends uvm_test;
+    virtual task run_phase(uvm_phase phase);
+        my_sequence seq;
+
+        // Tell UVM: "Don't end the simulation yet"
+        phase.raise_objection(this, "Starting test sequence");
+
+        seq = my_sequence::type_id::create("seq");
+        seq.start(env.agent.seqr);
+
+        // Tell UVM: "I'm done, you can end whenever everyone else is too"
+        phase.drop_objection(this, "Test sequence complete");
+    endtask
+endclass</code></pre>
+
+<h3>The Objection Count</h3>
+
+<p>UVM maintains a <strong>count</strong> of active objections. Each <code>raise_objection</code> increments
+the count; each <code>drop_objection</code> decrements it. The phase ends when the count
+reaches zero.</p>
+
+<pre><code>phase.raise_objection(this);           // count = 1
+phase.raise_objection(this);           // count = 2 (same component, counts twice!)
+phase.drop_objection(this);            // count = 1
+phase.drop_objection(this);            // count = 0 --&gt; phase ends</code></pre>
+
+<h3>Drain Time</h3>
+
+<p>Even after all objections are dropped, UVM waits for an optional <strong>drain time</strong>
+before ending the phase. This gives the DUT time to flush its pipeline:</p>
+
+<pre><code>virtual function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+    // Allow 100ns after last objection drop before ending run_phase
+    uvm_objection::m_init_objections();
+    phase.get_objection().set_drain_time(this, 100ns);
+endfunction</code></pre>
+
+<p>Or set it in the environment:</p>
+
+<pre><code>virtual function void end_of_elaboration_phase(uvm_phase phase);
+    uvm_phase run_ph = uvm_run_phase::get();
+    run_ph.get_objection().set_drain_time(this, 200ns);
+endfunction</code></pre>
+
+<h2>12.4 Objection Best Practices</h2>
+
+<h3>Where to Raise Objections</h3>
+
+<table>
+  <thead>
+    <tr><th>Location</th><th>Recommended?</th><th>Why</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Test's <code>run_phase</code></td><td><strong>Yes</strong></td><td>Test controls the overall flow</td></tr>
+    <tr><td>Sequence's <code>body()</code></td><td><strong>Yes</strong></td><td>Sequence knows when stimulus is active</td></tr>
+    <tr><td>Driver's <code>run_phase</code></td><td><strong>No</strong></td><td>Driver runs forever &mdash; objection never drops</td></tr>
+    <tr><td>Monitor's <code>run_phase</code></td><td><strong>No</strong></td><td>Same problem &mdash; runs forever</td></tr>
+    <tr><td>Environment</td><td><strong>Rarely</strong></td><td>Too coarse-grained</td></tr>
+  </tbody>
+</table>
+
+<p><strong>The golden rule:</strong> Raise objections in <strong>sequences</strong>, not in <strong>infrastructure
+components</strong> (drivers, monitors, agents). Infrastructure components run
+<code>forever</code> loops &mdash; they never &ldquo;finish,&rdquo; so their objections would never drop.</p>
+
+<h3>Pattern: Objection in Sequence</h3>
+
+<pre><code>class pkt_flood_seq extends uvm_sequence #(pkt_seq_item);
+    int num_packets = 100;
+
+    virtual task body();
+        // Raise objection through the sequencer's parent hierarchy
+        uvm_phase phase = get_starting_phase();
+        if (phase != null)
+            phase.raise_objection(this, "pkt_flood_seq active");
+
+        repeat (num_packets) begin
+            pkt_seq_item pkt;
+            `uvm_do(pkt)
+        end
+
+        if (phase != null)
+            phase.drop_objection(this, "pkt_flood_seq complete");
+    endtask
+endclass</code></pre>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall: <code>get_starting_phase()</code> Can Return Null</div>
+  <div class="pitfall-content">
+    <p>If a sequence is started by another sequence (not directly from a test's
+    <code>run_phase</code>), <code>get_starting_phase()</code> returns null. Always check for null before
+    using it. Alternatively, have the parent sequence manage the objection.</p>
+  </div>
+</div>
+
+<h3>Pattern: Objection in Test</h3>
+
+<p>The simplest and most reliable pattern:</p>
+
+<pre><code>class basic_packet_test extends uvm_test;
+    virtual task run_phase(uvm_phase phase);
+        pkt_flood_seq seq;
+        phase.raise_objection(this);
+
+        seq = pkt_flood_seq::type_id::create("seq");
+        seq.num_packets = 50;
+        seq.start(env.m_vseqr.pkt_seqr[0]);
+
+        // Wait for DUT pipeline to drain
+        #500ns;
+
+        phase.drop_objection(this);
+    endtask
+endclass</code></pre>
+
+<h2>12.5 Predict: Test Your Understanding</h2>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: No objection raised</div>
+  <div class="predict-content">
+    <p>What happens if no component raises an objection in <code>run_phase</code>? Think about the objection count and when the phase ends.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>The simulation <strong>ends immediately</strong>. The <code>run_phase</code> starts, the objection count
+        is zero, and since no one raises it, UVM determines the phase is complete. The
+        simulation jumps straight to <code>extract_phase</code>. You will see a simulation time of
+        0ns (or very close to it) with no stimulus activity.</p>
+        <p>This is the most common UVM beginner mistake. The typical symptom is:</p>
+<pre><code>UVM_INFO @ 0: reporter [RNTST] Running test basic_test...
+UVM_INFO @ 0: reporter [RNTST] Test basic_test complete.</code></pre>
+        <p><strong>Fix:</strong> Add <code>phase.raise_objection(this)</code> at the start of your test's
+        <code>run_phase</code> and <code>phase.drop_objection(this)</code> at the end.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: Objection never dropped</div>
+  <div class="predict-content">
+    <p>What happens if an objection is raised but never dropped?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>The simulation <strong>hangs forever</strong>. The objection count never reaches zero, so
+        UVM never ends the <code>run_phase</code>. The simulation will run until it hits the
+        simulator's time limit (often <code>$finish</code> timeout) or is manually killed.</p>
+        <p><strong>Common causes:</strong></p>
+        <ol>
+          <li><code>raise_objection</code> in a <code>forever</code> loop without a matching <code>drop_objection</code>.</li>
+          <li>An exception or early return that skips the <code>drop_objection</code> call.</li>
+          <li>Raising objection N times but only dropping N-1 times.</li>
+        </ol>
+        <p><strong>Debug tip:</strong> Use <code>phase.get_objection().display_objections()</code> to print which
+        components still hold objections.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>12.6 Callbacks: Extending Behavior Without Modifying Code</h2>
+
+<h3>The Problem</h3>
+
+<p>You have a driver that works perfectly. Now you need to:</p>
+<ul>
+  <li>Inject a random error every 100th transaction.</li>
+  <li>Add protocol delay variation.</li>
+  <li>Collect additional coverage.</li>
+</ul>
+
+<p>You could subclass the driver, but then every test that uses the original driver
+needs to be updated. What if different tests need different extensions?</p>
+
+<h3>The Callback Solution</h3>
+
+<p>Callbacks let you <strong>register extension code</strong> with a component at runtime. The
+component calls the callback at predefined hook points, and you inject your
+custom behavior without modifying the component's source.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 200" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow12b" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- Original Driver -->
+    <rect x="10" y="10" width="220" height="180" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="120" y="34" fill="#1f2328" text-anchor="middle" font-weight="700">Original Driver</text>
+    <text x="30" y="58" fill="#656d76" font-size="11">class pkt_driver</text>
+    <text x="30" y="78" fill="#1f2328" font-size="11">task drive_packet()</text>
+    <rect x="30" y="88" width="180" height="20" rx="3" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1"/>
+    <text x="120" y="102" fill="#0969da" text-anchor="middle" font-size="10">PRE callback hook</text>
+    <text x="30" y="128" fill="#656d76" font-size="10">// drive signals</text>
+    <rect x="30" y="138" width="180" height="20" rx="3" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1"/>
+    <text x="120" y="152" fill="#0969da" text-anchor="middle" font-size="10">POST callback hook</text>
+    <text x="30" y="176" fill="#656d76" font-size="11">endtask</text>
+    <!-- Extended Behavior -->
+    <rect x="300" y="10" width="240" height="180" rx="6" fill="rgba(88,166,255,0.08)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="420" y="34" fill="#0969da" text-anchor="middle" font-weight="700">Extended Behavior</text>
+    <text x="320" y="58" fill="#656d76" font-size="11">class err_inject_cb</text>
+    <rect x="320" y="68" width="200" height="44" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="420" y="84" fill="#3ac16e" text-anchor="middle" font-size="11" font-weight="600">pre_drive():</text>
+    <text x="420" y="100" fill="#1f2328" text-anchor="middle" font-size="10">if (count%100) corrupt(pkt)</text>
+    <rect x="320" y="122" width="200" height="44" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="420" y="138" fill="#3ac16e" text-anchor="middle" font-size="11" font-weight="600">post_drive():</text>
+    <text x="420" y="154" fill="#1f2328" text-anchor="middle" font-size="10">sample_coverage()</text>
+    <!-- Arrows -->
+    <line x1="210" y1="98" x2="316" y2="84" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow12b)"/>
+    <line x1="210" y1="148" x2="316" y2="140" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow12b)"/>
+  </svg>
+  <div class="diagram-caption">Callbacks inject custom behavior at predefined hook points</div>
+</div>
+
+<h3>Step 1: Define the Callback Base Class</h3>
+
+<pre><code>class pkt_driver_callback extends uvm_callback;
+    `uvm_object_utils(pkt_driver_callback)
+
+    function new(string name = "pkt_driver_callback");
+        super.new(name);
+    endfunction
+
+    // Hook called BEFORE the driver sends a packet
+    virtual task pre_drive(pkt_driver drv, pkt_seq_item pkt);
+        // Default: do nothing (override in derived classes)
+    endtask
+
+    // Hook called AFTER the driver finishes sending a packet
+    virtual task post_drive(pkt_driver drv, pkt_seq_item pkt);
+        // Default: do nothing
+    endtask
+endclass</code></pre>
+
+<h3>Step 2: Add Callback Hook Points to the Driver</h3>
+
+<pre><code>class pkt_driver extends uvm_driver #(pkt_seq_item);
+    `uvm_component_utils(pkt_driver)
+    `uvm_register_cb(pkt_driver, pkt_driver_callback)  // Register CB type
+
+    virtual task drive_packet(pkt_seq_item pkt);
+        // --- PRE-DRIVE callback hook ---
+        `uvm_do_callbacks(pkt_driver, pkt_driver_callback, pre_drive(this, pkt))
+
+        // Normal driving logic
+        @(vif.drv_cb);
+        vif.drv_cb.valid &lt;= 1'b1;
+        vif.drv_cb.data  &lt;= pkt.src_addr;
+        // ... rest of drive_packet ...
+
+        // --- POST-DRIVE callback hook ---
+        `uvm_do_callbacks(pkt_driver, pkt_driver_callback, post_drive(this, pkt))
+    endtask
+endclass</code></pre>
+
+<h3>Step 3: Implement a Concrete Callback</h3>
+
+<pre><code>class error_injection_cb extends pkt_driver_callback;
+    `uvm_object_utils(error_injection_cb)
+
+    int inject_interval = 100;
+    int transaction_count = 0;
+
+    function new(string name = "error_injection_cb");
+        super.new(name);
+    endfunction
+
+    virtual task pre_drive(pkt_driver drv, pkt_seq_item pkt);
+        transaction_count++;
+        if (transaction_count % inject_interval == 0) begin
+            `uvm_info("ERR_CB", $sformatf(
+                "Injecting CRC error on transaction %0d", transaction_count),
+                UVM_MEDIUM)
+            pkt.crc = pkt.crc ^ 8'hFF;  // Corrupt the CRC
+            pkt.has_crc_error = 1;
+        end
+    endtask
+endclass</code></pre>
+
+<h3>Step 4: Register the Callback in the Test</h3>
+
+<pre><code>class error_injection_test extends base_test;
+    error_injection_cb err_cb;
+
+    virtual function void build_phase(uvm_phase phase);
+        super.build_phase(phase);
+
+        err_cb = error_injection_cb::type_id::create("err_cb");
+        err_cb.inject_interval = 50;  // Inject error every 50 packets
+
+        // Attach the callback to the driver
+        uvm_callbacks#(pkt_driver, pkt_driver_callback)::add(
+            env.m_pkt_agents[0].drv, err_cb);
+    endtask
+endclass</code></pre>
+
+<h3>Why Callbacks Beat Subclassing</h3>
+
+<table>
+  <thead>
+    <tr><th>Approach</th><th>Pros</th><th>Cons</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Subclass</td><td>Full control</td><td>Must update all references; only one override at a time</td></tr>
+    <tr><td>Callback</td><td>Multiple callbacks can stack; no source changes</td><td>Must plan hook points in advance</td></tr>
+    <tr><td>Factory override</td><td>Clean; works with existing code</td><td>One override per type; affects all instances</td></tr>
+  </tbody>
+</table>
+
+<h2>12.7 Reset Handling Patterns</h2>
+
+<p>Reset is one of the trickiest aspects of UVM testbenches. Here are the common
+patterns, from simplest to most robust.</p>
+
+<h3>Pattern 1: Initial Reset Only (Simplest)</h3>
+
+<pre><code>class base_test extends uvm_test;
+    virtual task run_phase(uvm_phase phase);
+        phase.raise_objection(this);
+
+        // Assert reset
+        vif.rst_n &lt;= 0;
+        repeat (10) @(posedge vif.clk);
+        vif.rst_n &lt;= 1;
+        repeat (5) @(posedge vif.clk);  // Wait for DUT to stabilize
+
+        // Now run the test
+        run_test_body(phase);
+
+        phase.drop_objection(this);
+    endtask
+endclass</code></pre>
+
+<h3>Pattern 2: Reset Sequence</h3>
+
+<pre><code>class reset_sequence extends uvm_sequence;
+    virtual pkt_router_if vif;
+
+    virtual task body();
+        `uvm_info("RESET", "Asserting reset", UVM_MEDIUM)
+        vif.rst_n &lt;= 0;
+        repeat (10) @(posedge vif.clk);
+
+        `uvm_info("RESET", "Deasserting reset", UVM_MEDIUM)
+        vif.rst_n &lt;= 1;
+        repeat (5) @(posedge vif.clk);
+    endtask
+endclass</code></pre>
+
+<h3>Pattern 3: Mid-Test Reset with Agent Recovery</h3>
+
+<p>This is the most realistic pattern. The test triggers a reset mid-simulation,
+and all agents must detect it and recover:</p>
+
+<pre><code>// In the driver:
+virtual task run_phase(uvm_phase phase);
+    forever begin
+        fork
+            begin : drive_loop
+                forever begin
+                    seq_item_port.get_next_item(req);
+                    drive_packet(req);
+                    seq_item_port.item_done();
+                end
+            end
+
+            begin : reset_detect
+                @(negedge vif.rst_n);
+                `uvm_info("DRV", "Reset detected -- stopping drive", UVM_MEDIUM)
+            end
+        join_any
+        disable fork;
+
+        // Wait for reset to deassert
+        @(posedge vif.rst_n);
+        reset_interface();  // Re-initialize signals
+        `uvm_info("DRV", "Reset released -- resuming", UVM_MEDIUM)
+    end
+endtask</code></pre>
+
+<h3>Pattern 4: Virtual Sequence for Coordinated Reset</h3>
+
+<pre><code>class reset_traffic_vseq extends uvm_sequence;
+    `uvm_object_utils(reset_traffic_vseq)
+    `uvm_declare_p_sequencer(pkt_router_virtual_seqr)
+
+    virtual task body();
+        fork
+            // Thread 1: Normal traffic
+            begin
+                pkt_flood_seq traffic;
+                traffic = pkt_flood_seq::type_id::create("traffic");
+                traffic.start(p_sequencer.pkt_seqr[0]);
+            end
+
+            // Thread 2: Reset in the middle
+            begin
+                #1000ns;
+                reset_sequence rst;
+                rst = reset_sequence::type_id::create("rst");
+                rst.start(null);  // Reset doesn't use a sequencer
+            end
+        join
+    endtask
+endclass</code></pre>
+
+<h2>12.8 Exercise 1: Add a Callback for Error Injection</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Route Error Callback</div>
+  <div class="exercise-content">
+    <p><strong>Goal:</strong> Implement a callback that corrupts the destination address of every
+    5th packet, simulating routing errors.</p>
+
+    <p><strong>Steps:</strong></p>
+    <ol>
+      <li>Define a callback class <code>route_error_cb extends pkt_driver_callback</code>.</li>
+      <li>Override <code>pre_drive()</code> to modify <code>pkt.dst_addr</code> every 5 packets.</li>
+      <li>Register the callback in a test class.</li>
+      <li>Add a <code>post_drive()</code> that logs which packets were corrupted.</li>
+    </ol>
+
+    <p><strong>Starter code:</strong></p>
+
+<pre><code>class route_error_cb extends pkt_driver_callback;
+    `uvm_object_utils(route_error_cb)
+
+    int pkt_count = 0;
+    int corrupt_interval = 5;
+
+    function new(string name = "route_error_cb");
+        super.new(name);
+    endfunction
+
+    virtual task pre_drive(pkt_driver drv, pkt_seq_item pkt);
+        pkt_count++;
+        // TODO: Every 'corrupt_interval' packets, set dst_addr to an
+        //       invalid value (e.g., 8'hFF)
+    endtask
+
+    virtual task post_drive(pkt_driver drv, pkt_seq_item pkt);
+        // TODO: Log the corruption if it happened
+    endtask
+endclass</code></pre>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>class route_error_cb extends pkt_driver_callback;
+    `uvm_object_utils(route_error_cb)
+
+    int pkt_count = 0;
+    int corrupt_interval = 5;
+    bit last_was_corrupted = 0;
+
+    function new(string name = "route_error_cb");
+        super.new(name);
+    endfunction
+
+    virtual task pre_drive(pkt_driver drv, pkt_seq_item pkt);
+        pkt_count++;
+        if (pkt_count % corrupt_interval == 0) begin
+            pkt.dst_addr = 8'hFF;  // Invalid destination
+            last_was_corrupted = 1;
+        end else begin
+            last_was_corrupted = 0;
+        end
+    endtask
+
+    virtual task post_drive(pkt_driver drv, pkt_seq_item pkt);
+        if (last_was_corrupted) begin
+            `uvm_info("ROUTE_ERR_CB",
+                $sformatf("Packet #%0d corrupted: dst_addr forced to 0xFF",
+                          pkt_count), UVM_MEDIUM)
+        end
+    endtask
+endclass
+
+// In the test:
+class route_error_test extends base_test;
+    virtual function void end_of_elaboration_phase(uvm_phase phase);
+        route_error_cb cb = route_error_cb::type_id::create("route_err_cb");
+        cb.corrupt_interval = 5;
+
+        foreach (env.m_pkt_agents[i]) begin
+            uvm_callbacks#(pkt_driver, pkt_driver_callback)::add(
+                env.m_pkt_agents[i].drv, cb);
+        end
+    endfunction
+endclass</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>12.9 Exercise 2: Implement Proper Reset Handling</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Reset-Aware Driver</div>
+  <div class="exercise-content">
+    <p><strong>Goal:</strong> Modify the packet driver to:</p>
+    <ol>
+      <li>Detect reset assertion (<code>rst_n</code> going low) at any time.</li>
+      <li>Immediately stop driving and return the interface to idle.</li>
+      <li>Wait for reset to deassert.</li>
+      <li>Resume normal operation.</li>
+    </ol>
+
+    <p><strong>Starter code:</strong></p>
+
+<pre><code>class reset_aware_driver extends pkt_driver;
+    `uvm_component_utils(reset_aware_driver)
+
+    function new(string name, uvm_component parent);
+        super.new(name, parent);
+    endfunction
+
+    virtual task run_phase(uvm_phase phase);
+        // TODO: Implement the reset-aware driving loop
+        // Hint: Use fork/join_any with a reset detection thread
+        //       and a driving thread, then disable fork on reset
+    endtask
+
+    virtual task handle_reset();
+        // TODO: Reset all interface signals and wait for rst_n = 1
+    endtask
+endclass</code></pre>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>class reset_aware_driver extends pkt_driver;
+    `uvm_component_utils(reset_aware_driver)
+
+    function new(string name, uvm_component parent);
+        super.new(name, parent);
+    endfunction
+
+    virtual task run_phase(uvm_phase phase);
+        // Wait for initial reset to deassert
+        @(posedge vif.rst_n);
+        `uvm_info("DRV", "Initial reset released", UVM_MEDIUM)
+
+        forever begin
+            fork
+                // Thread 1: Normal driving loop
+                begin
+                    forever begin
+                        pkt_seq_item req_item;
+                        seq_item_port.get_next_item(req_item);
+                        drive_packet(req_item);
+                        seq_item_port.item_done();
+                    end
+                end
+
+                // Thread 2: Reset detector
+                begin
+                    @(negedge vif.rst_n);
+                    `uvm_info("DRV", "RESET DETECTED mid-operation", UVM_LOW)
+                end
+            join_any
+
+            // Kill the other thread
+            disable fork;
+
+            // Handle the reset
+            handle_reset();
+        end
+    endtask
+
+    virtual task handle_reset();
+        // Drive all outputs to idle state
+        vif.drv_cb.valid &lt;= 1'b0;
+        vif.drv_cb.data  &lt;= 8'h00;
+        vif.drv_cb.sop   &lt;= 1'b0;
+        vif.drv_cb.eop   &lt;= 1'b0;
+
+        // Wait for reset to release
+        @(posedge vif.rst_n);
+        // Wait a few cycles for DUT to stabilize
+        repeat (3) @(posedge vif.clk);
+        `uvm_info("DRV", "Reset released -- resuming normal operation", UVM_MEDIUM)
+    endtask
+endclass</code></pre>
+
+        <p>Register this as a factory override in the test:</p>
+
+<pre><code>class reset_test extends base_test;
+    virtual function void build_phase(uvm_phase phase);
+        // Override all pkt_driver instances with reset_aware_driver
+        pkt_driver::type_id::set_type_override(reset_aware_driver::get_type());
+        super.build_phase(phase);
+    endfunction
+endclass</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>12.10 Debugging Scenario 1: &ldquo;Simulation Ends Immediately&rdquo;</h2>
+
+<p><strong>Symptoms:</strong></p>
+<ul>
+  <li>Simulation completes in 0ns or a few nanoseconds.</li>
+  <li>No packets are sent, no checker output.</li>
+  <li>Log shows only phase start/end messages.</li>
+</ul>
+
+<p><strong>Root Cause:</strong> No component raised an objection in <code>run_phase</code>.</p>
+
+<p><strong>Systematic Debug Steps:</strong></p>
+
+<ol>
+  <li><strong>Check your test class.</strong> Does <code>run_phase</code> contain <code>phase.raise_objection(this)</code>?
+<pre><code>// WRONG -- missing objection
+virtual task run_phase(uvm_phase phase);
+    my_seq seq = my_seq::type_id::create("seq");
+    seq.start(env.m_vseqr.pkt_seqr[0]);
+endtask
+
+// RIGHT
+virtual task run_phase(uvm_phase phase);
+    my_seq seq;
+    phase.raise_objection(this);   // &lt;-- REQUIRED
+    seq = my_seq::type_id::create("seq");
+    seq.start(env.m_vseqr.pkt_seqr[0]);
+    phase.drop_objection(this);    // &lt;-- REQUIRED
+endtask</code></pre></li>
+  <li><strong>Check if the test is even running.</strong> Look for <code>[RNTST] Running test...</code>
+    in the log. If it says &ldquo;Running test uvm_test&rdquo; instead of your test name,
+    you forgot <code>+UVM_TESTNAME=my_test</code> on the command line.</li>
+  <li><strong>Check for early <code>drop_objection</code>.</strong> If you raise and immediately drop
+    (with the sequence start in between but in a fork), the drop might execute
+    before the sequence gets going.</li>
+  <li><strong>Check for <code>UVM_FATAL</code> in build_phase.</strong> If a fatal error occurs during
+    build, the simulation jumps to cleanup phases. Look for missing config_db
+    entries or null virtual interfaces.</li>
+</ol>
+
+<h2>12.11 Debugging Scenario 2: &ldquo;Simulation Hangs Forever&rdquo;</h2>
+
+<p><strong>Symptoms:</strong></p>
+<ul>
+  <li>Simulation time keeps advancing past the expected endpoint.</li>
+  <li>Phases never transition to <code>extract_phase</code>.</li>
+  <li>May eventually hit simulator time limit.</li>
+</ul>
+
+<p><strong>Root Cause:</strong> An objection was raised but never dropped.</p>
+
+<p><strong>Systematic Debug Steps:</strong></p>
+
+<ol>
+  <li><strong>Print active objections.</strong> Add this to your test:
+<pre><code>virtual task run_phase(uvm_phase phase);
+    // ... your test code ...
+
+    // After sequences complete, check who still holds objections
+    #100ns;  // Small delay
+    phase.get_objection().display_objections();
+endtask</code></pre></li>
+  <li><strong>Search for unmatched <code>raise_objection</code> calls.</strong> Every raise should have a corresponding drop. Count them.</li>
+  <li><strong>Check for objections in infrastructure components.</strong> If a driver or monitor raises an objection in a <code>forever</code> loop, it will never drop it:
+<pre><code>// WRONG -- objection inside forever loop
+forever begin
+    phase.raise_objection(this);
+    get_next_item(req);
+    drive(req);
+    item_done();
+    phase.drop_objection(this);
+    // If get_next_item blocks forever (no more items), objection stays raised
+end</code></pre></li>
+  <li><strong>Check for exception paths.</strong> If a <code>UVM_ERROR</code> causes an early return from a
+    task, the <code>drop_objection</code> might be skipped:
+<pre><code>task body();
+    phase.raise_objection(this);
+    if (some_error) return;       // &lt;-- LEAK! drop_objection never called
+    // ... work ...
+    phase.drop_objection(this);
+endtask</code></pre></li>
+  <li><strong>Set a timeout.</strong> As a safety net:
+<pre><code>virtual function void end_of_elaboration_phase(uvm_phase phase);
+    uvm_top.set_timeout(10ms);  // Kill simulation after 10ms
+endfunction</code></pre></li>
+</ol>
+
+<h2>12.12 Common Misunderstandings</h2>
+
+<h3>1. &ldquo;Phase ordering is configurable&rdquo;</h3>
+
+<p>The build/connect/run/cleanup sequence is <strong>fixed by UVM</strong>. You cannot reorder
+phases. What you can configure is:</p>
+<ul>
+  <li>The drain time after objections drop.</li>
+  <li>Phase domains (for independent subsystems).</li>
+  <li>Phase jumping (restart from an earlier phase).</li>
+</ul>
+
+<h3>2. &ldquo;Drain time extends the phase indefinitely&rdquo;</h3>
+
+<p>No. Drain time is a <strong>fixed duration</strong> added after the last objection drops.
+It is not a wait-for-event mechanism. If you need to wait for specific DUT
+events, raise an objection and drop it when the event occurs.</p>
+
+<pre><code>// WRONG -- using drain time to wait for DUT completion
+phase.get_objection().set_drain_time(this, 10us);
+
+// RIGHT -- explicit completion detection
+phase.raise_objection(this, "Waiting for DUT to drain");
+wait (vif.all_fifos_empty);
+#100ns;  // Small margin
+phase.drop_objection(this, "DUT drained");</code></pre>
+
+<h3>3. &ldquo;Objections propagate up the hierarchy automatically&rdquo;</h3>
+
+<p>Yes, this is actually true &mdash; but it confuses people. When a child component
+raises an objection, UVM propagates it up to parent components. This means:</p>
+<ul>
+  <li>The total objection count for a phase is the sum of all components.</li>
+  <li>Dropping an objection in a child reduces the count globally.</li>
+  <li>You do not need to raise objections at every level &mdash; one raise/drop pair at the right level is sufficient.</li>
+</ul>
+
+<h3>4. &ldquo;Callbacks execute in the order they are added&rdquo;</h3>
+
+<p>Yes, this is correct. If you add callback A then callback B to the same component,
+A's methods execute before B's. This ordering matters when callbacks modify the
+transaction &mdash; later callbacks see earlier modifications.</p>
+
+<h3>5. &ldquo;I need to subclass the driver for every test variation&rdquo;</h3>
+
+<p>No. Use callbacks for test-specific behavior variations and factory overrides for
+permanent replacements. Subclassing should be reserved for fundamental behavioral
+changes.</p>
+
+<h2>12.13 Checkpoint Quiz</h2>
+
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> What is the execution order of <code>build_phase</code> for a hierarchy of <code>test &rarr; env &rarr; agent &rarr; driver</code>?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>test.build_phase</code> &rarr; <code>env.build_phase</code> &rarr; <code>agent.build_phase</code> &rarr; <code>driver.build_phase</code>. Build phase runs top-down.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> Name three phases that are functions (not tasks). Why does this matter?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>build_phase</code>, <code>connect_phase</code>, <code>end_of_elaboration_phase</code>,
+        <code>extract_phase</code>, <code>check_phase</code>, <code>report_phase</code>, <code>final_phase</code>. Being functions
+        means they cannot consume simulation time &mdash; no <code>@</code>, <code>#</code>, or <code>wait</code> statements
+        allowed. This ensures structural setup and reporting happen instantaneously.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> A test raises an objection in <code>run_phase</code>, starts three sequences in parallel using <code>fork</code>, and drops the objection after <code>join</code>. One sequence throws a <code>UVM_ERROR</code> and returns early. Does the simulation end correctly? Why or why not?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Yes, the simulation ends correctly (assuming the other two sequences complete). The <code>join</code> waits for all three threads, including the one that returned early (it finished, just not successfully). After <code>join</code>, the <code>drop_objection</code> executes. However, if the erroring sequence was supposed to do more work, the test may end prematurely, missing stimulus.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> You want to add coverage collection to an existing driver without modifying it. Should you use (a) subclassing, (b) factory override, or (c) callbacks? Why?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>(c) Callbacks. Callbacks let you add coverage without modifying the driver source and without creating a new class that all tests must reference. Multiple tests can add different callbacks independently.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> Your simulation runs for exactly 200ns, which is the drain time you set. What does this tell you about your objections?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>It tells you that no component ever raised an objection (or all were dropped at time 0). The 200ns drain time is the only thing keeping the simulation alive. Your test likely has a missing <code>raise_objection</code>.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q6.</strong> Can you add multiple callbacks to the same component? If so, in what order do they execute?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Yes. They execute in the order they were added via <code>uvm_callbacks::add()</code>. The first-added callback's methods run first.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q7.</strong> What is the difference between <code>run_phase</code> and <code>main_phase</code>?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>run_phase</code> is the &ldquo;common&rdquo; phase that spans the entire simulation runtime. <code>main_phase</code> is one of the &ldquo;runtime sub-phases&rdquo; that runs in parallel with <code>run_phase</code>. <code>main_phase</code> is meant for the main stimulus activity, running after <code>reset_phase</code> and <code>configure_phase</code> complete. Most teams use only <code>run_phase</code> for simplicity.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q8.</strong> You see this in the log: <code>UVM_WARNING @ 0: reporter [OBJTN_TRC] OBJTN_TRACE not enabled</code>. How do you enable objection tracing to debug a hang?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Add <code>+UVM_OBJECTION_TRACE</code> to your simulator command line, or call <code>uvm_top.set_report_verbosity_level(UVM_FULL)</code> to see detailed objection activity.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>12.14 What's Next</h2>
+
+<p>Now that you understand how UVM simulations start, run, and end, the next
+lesson tackles a fundamental hardware verification challenge: <strong>timing</strong>. You
+will learn about clocking blocks, synchronization, and how to avoid the race
+conditions that plague most testbenches.</p>
+
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-11" onclick="UVMTutorial.navigateToLesson(11);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn" href="#lesson-13" onclick="UVMTutorial.navigateToLesson(13);return false">Next &rarr;</a>
+</div>

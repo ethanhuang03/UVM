@@ -1,0 +1,1009 @@
+<!-- Lesson 15 content -->
+<h1>Lesson 15: Putting It All Together &mdash; Your Complete UVM Project Template</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 90-120 minutes</span>
+  <span><strong>Prerequisites:</strong> All previous lessons (0-14)</span>
+</div>
+
+<p>You have made it to the final lesson. Over the course of this tutorial, you have
+built a complete UVM verification environment piece by piece &mdash; sequence items,
+drivers, monitors, agents, environments, scoreboards, coverage, RAL models,
+clocking blocks, and more. Now it is time to step back and see the whole picture.</p>
+
+<p>This lesson provides:</p>
+
+<ol>
+  <li>A full architecture review of the packet router testbench.</li>
+  <li>A step-by-step guide for adapting the template to a new DUT.</li>
+  <li>A production-readiness checklist.</li>
+  <li>Graduated exercises from beginner to expert.</li>
+  <li>A comprehensive final quiz.</li>
+  <li>Resources for continued learning.</li>
+</ol>
+
+<h2>15.1 The Complete Packet Router Testbench Architecture</h2>
+
+<div class="diagram-container">
+  <img src="images/testbench-architecture.svg" alt="Complete packet router testbench architecture diagram">
+  <div class="diagram-caption">Complete packet router UVM testbench architecture</div>
+</div>
+
+<h2>15.2 Directory Structure</h2>
+
+<pre><code>UVM/
++-- rtl/
+|   +-- packet_router.sv              # DUT: multichannel packet router
+|
++-- tb/
+|   +-- agents/
+|   |   +-- pkt_agent/
+|   |       +-- pkt_agent.sv          # Agent + config class
+|   |       +-- pkt_driver.sv         # Drives packets onto DUT input
+|   |       +-- pkt_monitor.sv        # Observes packets, broadcasts via AP
+|   |       +-- pkt_sequencer.sv      # Sequence arbitration
+|   |       +-- pkt_seq_item.sv       # Packet transaction model
+|   |
+|   +-- env/
+|   |   +-- pkt_router_env.sv         # Top-level environment
+|   |   +-- pkt_router_env_cfg.sv     # Configuration object
+|   |   +-- pkt_router_virtual_sequencer.sv  # Multi-agent coordinator
+|   |
+|   +-- interfaces/
+|   |   +-- pkt_router_if.sv          # Packet interface + clocking blocks
+|   |   +-- apb_if.sv                 # APB interface + protocol assertions
+|   |
+|   +-- ral/
+|       +-- pkt_router_reg_model.sv   # Register abstraction layer model
+|
++-- project_template/                  # Clean template for new projects
+|   +-- docs/                          # Design and verification docs
+|   +-- rtl/                           # DUT RTL goes here
+|   +-- sim/                           # Simulation scripts and Makefiles
+|   +-- tb/
+|       +-- agents/
+|       |   +-- agent_template/        # Copy and customize per protocol
+|       +-- coverage/                  # Functional coverage collectors
+|       +-- env/                       # Environment and config
+|       +-- interfaces/                # SV interfaces
+|       +-- ral/                       # Register models
+|       +-- scoreboards/               # Checking components
+|       +-- sequences/                 # Reusable sequences
+|       +-- tests/                     # Test classes
+|       +-- top/                       # Top-level module, sim entry point
+|
++-- tutorial/                          # This tutorial (lessons 0-15)</code></pre>
+
+<h2>15.3 How All Components Connect</h2>
+
+<p>Let us trace a single packet through the entire testbench:</p>
+
+<h3>Step 1: Test Starts a Sequence</h3>
+
+<pre><code>test.run_phase() -&gt; phase.raise_objection()
+                 -&gt; pkt_flood_seq.start(env.m_vseqr.pkt_seqr[0])</code></pre>
+
+<p>The test creates a sequence and starts it on channel 0's sequencer.</p>
+
+<h3>Step 2: Sequence Generates a Transaction</h3>
+
+<pre><code>pkt_flood_seq.body() -&gt; `uvm_do(pkt)
+                      -&gt; pkt_seq_item.randomize() [applies constraints]
+                      -&gt; pkt_seq_item.post_randomize() [calculates CRC]
+                      -&gt; sequencer arbitrates and delivers to driver</code></pre>
+
+<h3>Step 3: Driver Serializes onto Interface</h3>
+
+<pre><code>pkt_driver.run_phase() -&gt; get_next_item(req)
+                        -&gt; drive_packet(req)
+                           -&gt; @(vif.drv_cb) [sync to clock]
+                           -&gt; vif.drv_cb.valid &lt;= 1
+                           -&gt; vif.drv_cb.data  &lt;= src_addr
+                           -&gt; wait_for_ready() [backpressure]
+                           -&gt; ... more beats ...
+                        -&gt; item_done()</code></pre>
+
+<h3>Step 4: DUT Processes the Packet</h3>
+
+<pre><code>packet_router.sv:
+  -&gt; RX state machine captures header, payload, CRC
+  -&gt; Validates CRC (sets ch_err_status if bad)
+  -&gt; Routes payload to destination channel FIFO
+  -&gt; TX state machine drains FIFO to output</code></pre>
+
+<h3>Step 5: Monitor Captures the Transaction</h3>
+
+<pre><code>pkt_monitor.run_phase() -&gt; collect_packet()
+                         -&gt; @(vif.mon_cb) [wait for SOP]
+                         -&gt; reconstruct src, dst, payload, CRC
+                         -&gt; create pkt_seq_item (observed_pkt)
+                         -&gt; sample coverage
+                         -&gt; ap.write(observed_pkt) [broadcast]</code></pre>
+
+<h3>Step 6: Scoreboard Checks</h3>
+
+<pre><code>pkt_scoreboard:
+  -&gt; input_exports[ch].write(observed_input)   [from input monitor]
+  -&gt; output_exports[ch].write(observed_output) [from output monitor]
+  -&gt; compare expected routing vs actual
+  -&gt; report match or mismatch</code></pre>
+
+<h3>Step 7: Test Ends</h3>
+
+<pre><code>test.run_phase() -&gt; phase.drop_objection()
+                 -&gt; drain_time elapses
+                 -&gt; extract_phase, check_phase, report_phase
+                 -&gt; coverage report, error summary</code></pre>
+
+<h2>15.4 Adapting the Template for a New DUT</h2>
+
+<h3>Step-by-Step Guide</h3>
+
+<p>Follow these steps to verify a new design using the project template:</p>
+
+<p><strong>Step 1: Understand the DUT interfaces.</strong></p>
+<ul>
+  <li>List every port and its protocol (AXI, APB, SPI, custom, etc.).</li>
+  <li>Identify clock domains.</li>
+  <li>Map out the register space.</li>
+</ul>
+
+<p><strong>Step 2: Create interfaces with clocking blocks.</strong></p>
+
+<p>Copy <code>tb/interfaces/</code> from the template. For each DUT port group, create a new interface. Include:</p>
+<ul>
+  <li>Signal declarations matching DUT ports.</li>
+  <li>Driver clocking block (<code>drv_cb</code>): output skew #1ns, input skew #1step.</li>
+  <li>Monitor clocking block (<code>mon_cb</code>): all inputs, skew #1step.</li>
+  <li>Modports: <code>driver</code>, <code>monitor</code>, <code>dut</code>.</li>
+  <li>Protocol assertions.</li>
+</ul>
+
+<p><strong>Step 3: Define the sequence item.</strong></p>
+
+<p>Copy <code>pkt_seq_item.sv</code> as a starting point. Replace fields with your protocol's transaction fields:</p>
+
+<pre><code>class your_seq_item extends uvm_sequence_item;
+    rand bit [ADDR_WIDTH-1:0] addr;
+    rand bit [DATA_WIDTH-1:0] data;
+    rand bit                  write;
+    // ... your protocol fields ...
+
+    // Add constraints, do_compare, do_copy, convert2string
+endclass</code></pre>
+
+<p><strong>Step 4: Build the agent (driver, monitor, sequencer).</strong></p>
+
+<p>Copy <code>tb/agents/agent_template/</code>. Implement:</p>
+<ul>
+  <li><strong>Driver:</strong> Translate sequence items into pin wiggles using clocking blocks.</li>
+  <li><strong>Monitor:</strong> Reconstruct transactions from observed pin activity.</li>
+  <li><strong>Agent:</strong> Wire driver-sequencer-monitor, handle active/passive mode.</li>
+</ul>
+
+<p><strong>Step 5: Build the register model (if the DUT has registers).</strong></p>
+
+<p>Copy <code>tb/ral/</code>. For each register:</p>
+
+<pre><code>class your_reg extends uvm_reg;
+    rand uvm_reg_field field_a;
+    // ...
+    virtual function void build();
+        field_a.configure(this, width, lsb, "RW", volatile, reset, 1, 1, 0);
+    endfunction
+endclass</code></pre>
+
+<p><strong>Step 6: Build the environment.</strong></p>
+
+<p>Copy <code>pkt_router_env.sv</code>. Instantiate your agents, scoreboard, coverage,
+and RAL components. Wire everything in <code>connect_phase</code>.</p>
+
+<p><strong>Step 7: Write the first test.</strong></p>
+
+<pre><code>class sanity_test extends uvm_test;
+    your_env env;
+
+    virtual task run_phase(uvm_phase phase);
+        phase.raise_objection(this);
+
+        // Simplest possible test: send one transaction
+        your_basic_seq seq;
+        seq = your_basic_seq::type_id::create("seq");
+        seq.start(env.agent.seqr);
+
+        #100ns;
+        phase.drop_objection(this);
+    endtask
+endclass</code></pre>
+
+<p><strong>Step 8: Iterate.</strong></p>
+
+<p>Add sequences, coverage points, scoreboard checks, and RAL integration one
+at a time. Run regressions with random seeds. Let coverage guide test development.</p>
+
+<h2>15.5 Production-Readiness Checklist</h2>
+
+<p>Use this checklist to evaluate whether your environment is ready for regression:</p>
+
+<h3>Structural Completeness</h3>
+<ul>
+  <li>All DUT interfaces have corresponding agents.</li>
+  <li>All agents have monitors (even passive agents).</li>
+  <li>All monitors broadcast via analysis ports.</li>
+  <li>Scoreboard compares expected vs. actual for all outputs.</li>
+  <li>Coverage collector samples all protocol-level coverpoints.</li>
+  <li>RAL model covers all documented registers and fields.</li>
+  <li>Assertions check protocol compliance on all interfaces.</li>
+</ul>
+
+<h3>Functional Robustness</h3>
+<ul>
+  <li>Reset handling: agents recover from mid-simulation reset.</li>
+  <li>Backpressure handling: driver correctly waits for DUT ready.</li>
+  <li>Error injection: callbacks or sequences can inject protocol errors.</li>
+  <li>Timeout protection: scoreboard does not hang on missing transactions.</li>
+  <li>Drain time: simulation waits for DUT pipeline to flush.</li>
+</ul>
+
+<h3>Quality and Maintainability</h3>
+<ul>
+  <li>Configuration is centralized in config objects (not hardcoded).</li>
+  <li>All components use the UVM factory (no <code>new()</code> for testbench objects).</li>
+  <li><code>convert2string()</code> implemented on all sequence items.</li>
+  <li>Meaningful <code>uvm_info</code> messages with appropriate verbosity levels.</li>
+  <li>No <code>$display</code> or <code>$finish</code> statements (use UVM reporting).</li>
+</ul>
+
+<h3>Regression Readiness</h3>
+<ul>
+  <li>Tests are parameterizable via plusargs.</li>
+  <li>Seeds are reproducible (<code>+ntb_random_seed</code>).</li>
+  <li>Pass/fail is deterministic for a given seed.</li>
+  <li>Simulation log clearly reports PASS or FAIL.</li>
+  <li>Coverage merge works across multiple runs.</li>
+  <li>Makefile or script automates test execution.</li>
+</ul>
+
+<h2>15.6 Makefile / Simulation Script Guidance</h2>
+
+<h3>Basic Makefile Structure</h3>
+
+<pre><code># Tool selection
+SIMULATOR ?= questa     # or vcs, xcelium, riviera
+
+# Source files
+RTL_SRC    = rtl/packet_router.sv
+TB_SRC     = tb/interfaces/pkt_router_if.sv \
+             tb/interfaces/apb_if.sv \
+             tb/agents/pkt_agent/pkt_seq_item.sv \
+             tb/agents/pkt_agent/pkt_driver.sv \
+             tb/agents/pkt_agent/pkt_monitor.sv \
+             tb/agents/pkt_agent/pkt_sequencer.sv \
+             tb/agents/pkt_agent/pkt_agent.sv \
+             tb/ral/pkt_router_reg_model.sv \
+             tb/env/pkt_router_env_cfg.sv \
+             tb/env/pkt_router_virtual_sequencer.sv \
+             tb/env/pkt_router_env.sv
+
+# Default test
+TEST       ?= basic_packet_test
+SEED       ?= random
+VERBOSITY  ?= UVM_MEDIUM
+
+# Compile
+compile:
+    vlog -sv $(RTL_SRC) $(TB_SRC) tb/top/tb_top.sv
+
+# Run
+run: compile
+    vsim tb_top \
+        +UVM_TESTNAME=$(TEST) \
+        +UVM_VERBOSITY=$(VERBOSITY) \
+        +ntb_random_seed=$(SEED) \
+        -do "run -all; quit"
+
+# Regression
+regress:
+    @for test in basic_test stress_test priority_test reset_test ral_test; do \
+        for seed in 1 2 3 4 5; do \
+            $(MAKE) run TEST=$$test SEED=random &gt; logs/$$test_$$seed.log 2&gt;&amp;1; \
+        done; \
+    done
+    @echo "=== Regression Summary ==="
+    @grep -c "UVM_ERROR\|UVM_FATAL" logs/*.log || echo "All tests passed"
+
+# Coverage merge
+coverage:
+    vcover merge merged.ucdb logs/*.ucdb
+    vcover report merged.ucdb -details
+
+clean:
+    rm -rf work transcript *.ucdb logs/</code></pre>
+
+<h2>15.7 Regression Strategy</h2>
+
+<h3>Test Categories</h3>
+
+<table>
+  <thead>
+    <tr><th>Category</th><th>Purpose</th><th>Seed Strategy</th><th>Count</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Sanity</td><td>Basic connectivity</td><td>Fixed seed</td><td>1-2 tests</td></tr>
+    <tr><td>Directed</td><td>Specific corner cases</td><td>Fixed seed</td><td>10-20 tests</td></tr>
+    <tr><td>Random</td><td>Broad exploration</td><td>Random seeds</td><td>50-100 per test</td></tr>
+    <tr><td>Stress</td><td>Performance/capacity</td><td>Random seeds</td><td>5-10 per test</td></tr>
+    <tr><td>Reset</td><td>Reset recovery</td><td>Random seeds</td><td>5-10 per test</td></tr>
+    <tr><td>Register</td><td>RAL built-in tests</td><td>Fixed seed</td><td>3 tests</td></tr>
+  </tbody>
+</table>
+
+<h3>Coverage-Driven Closure</h3>
+
+<pre><code>Week 1: Run 100 random seeds -&gt; Coverage = 45%
+Week 2: Analyze gaps -&gt; Write 10 directed tests -&gt; Coverage = 70%
+Week 3: Add constraints for uncovered bins -&gt; 200 seeds -&gt; Coverage = 85%
+Week 4: Manual corner case tests -&gt; Coverage = 92%
+Week 5: Fine-tuning -&gt; Coverage = 95% (target met)</code></pre>
+
+<h2>15.8 Final Comprehensive Exercise: Port the Template to Verify a UART Controller</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: UART Controller Verification Plan</div>
+  <div class="exercise-content">
+    <p><strong>Scenario:</strong> You are given a UART controller DUT with the following interfaces:</p>
+    <ul>
+      <li><strong>TX interface:</strong> <code>tx_data[7:0]</code>, <code>tx_valid</code>, <code>tx_ready</code>, <code>tx_serial_out</code></li>
+      <li><strong>RX interface:</strong> <code>rx_serial_in</code>, <code>rx_data[7:0]</code>, <code>rx_valid</code></li>
+      <li><strong>APB interface:</strong> Configuration registers (baud rate, parity mode, data bits)</li>
+      <li><strong>Clock:</strong> <code>clk</code>, <code>rst_n</code></li>
+    </ul>
+
+    <p><strong>Your task:</strong> Describe (in pseudocode or prose) how you would adapt the packet
+    router template to verify this UART.</p>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+        <h4>Step 1: Create <code>uart_if.sv</code></h4>
+
+<pre><code>interface uart_if (input logic clk, input logic rst_n);
+    logic [7:0] tx_data;
+    logic        tx_valid, tx_ready;
+    logic        tx_serial_out;
+    logic        rx_serial_in;
+    logic [7:0]  rx_data;
+    logic        rx_valid;
+
+    clocking drv_cb @(posedge clk);
+        default input #1step output #1ns;
+        output tx_data, tx_valid;
+        input  tx_ready;
+        output rx_serial_in;   // TB generates serial input
+    endclocking
+
+    clocking mon_cb @(posedge clk);
+        default input #1step;
+        input tx_data, tx_valid, tx_ready, tx_serial_out;
+        input rx_serial_in, rx_data, rx_valid;
+    endclocking
+endinterface</code></pre>
+
+        <h4>Step 2: Create <code>uart_seq_item.sv</code></h4>
+
+        <p>Replace packet fields with UART byte fields:</p>
+
+<pre><code>class uart_seq_item extends uvm_sequence_item;
+    rand bit [7:0] data;
+    rand bit       parity;
+    rand int       inter_byte_gap;
+
+    constraint c_gap { inter_byte_gap inside {[0:10]}; }
+endclass</code></pre>
+
+        <h4>Step 3: Adapt the driver</h4>
+
+        <p>The UART TX driver writes <code>tx_data</code>/<code>tx_valid</code> and waits for <code>tx_ready</code>.
+        The UART RX driver generates serial data (start bit, data bits, parity, stop).</p>
+
+        <h4>Step 4: Adapt the monitor</h4>
+
+        <p>The TX monitor watches <code>tx_serial_out</code> and reconstructs bytes by sampling
+        at the baud rate midpoint. The RX monitor watches <code>rx_data</code>/<code>rx_valid</code>.</p>
+
+        <h4>Step 5: Reuse APB agent and RAL</h4>
+
+        <p>The APB agent is reusable as-is. Build a new RAL model for UART registers
+        (baud divisor, parity config, status).</p>
+
+        <h4>Step 6: Build the environment</h4>
+
+<pre><code>uart_env
+  +-- uart_tx_agent (drives TX data to DUT)
+  +-- uart_rx_agent (drives serial data into DUT, monitors RX output)
+  +-- apb_agent     (reused from packet router project)
+  +-- uart_scoreboard
+  +-- uart_coverage
+  +-- uart_reg_model (RAL)
+  +-- uart_virtual_sequencer</code></pre>
+
+        <h4>Step 7: Write tests</h4>
+
+        <ul>
+          <li><code>uart_sanity_test</code>: Send one byte, verify it comes out the serial port.</li>
+          <li><code>uart_loopback_test</code>: Connect TX output to RX input, verify data integrity.</li>
+          <li><code>uart_baud_test</code>: Test all supported baud rates.</li>
+          <li><code>uart_parity_test</code>: Test even, odd, and no parity modes.</li>
+          <li><code>uart_overflow_test</code>: Send data faster than baud rate, verify FIFO behavior.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>15.9 Graduated Difficulty Extensions</h2>
+
+<h3>Beginner: Add a New Register</h3>
+
+<p><strong>Task:</strong> Add a <code>VERSION_ID</code> register to the packet router:</p>
+<ul>
+  <li>Address: <code>0x48</code></li>
+  <li>Fields: <code>major[7:0]</code> (RO, reset=1), <code>minor[7:0]</code> (RO, reset=0),
+    <code>patch[7:0]</code> (RO, reset=3), <code>reserved[7:0]</code> (RO)</li>
+  <li>Add it to the RAL model.</li>
+  <li>Write a test that reads it and verifies the reset value.</li>
+</ul>
+
+<p><strong>Estimated time:</strong> 30 minutes.</p>
+
+<h3>Intermediate: Add a New Agent for a Side-Band Interface</h3>
+
+<p><strong>Task:</strong> The packet router gains a &ldquo;statistics&rdquo; output port that emits a
+32-bit word every time a packet is routed, containing <code>{src[7:0], dst[7:0], length[15:0]}</code>. Build a passive monitor agent to observe this port.</p>
+
+<ul>
+  <li>Create <code>stats_if.sv</code> with a monitor clocking block.</li>
+  <li>Create <code>stats_seq_item.sv</code> with <code>src</code>, <code>dst</code>, <code>length</code> fields.</li>
+  <li>Create <code>stats_monitor.sv</code> that watches the port and broadcasts via AP.</li>
+  <li>Create <code>stats_agent.sv</code> (passive only &mdash; no driver needed).</li>
+  <li>Connect the agent to the scoreboard for cross-checking.</li>
+</ul>
+
+<p><strong>Estimated time:</strong> 2-3 hours.</p>
+
+<h3>Advanced: Add Multi-Clock Domain Support</h3>
+
+<p><strong>Task:</strong> The packet router's data path now runs at 200 MHz while the APB
+interface runs at 50 MHz.</p>
+
+<ul>
+  <li>Create separate interfaces for each clock domain.</li>
+  <li>Add CDC (clock domain crossing) synchronizers in the DUT.</li>
+  <li>Modify the environment to handle two clocks.</li>
+  <li>Add a CDC-aware scoreboard that accounts for synchronizer latency.</li>
+  <li>Write tests that verify correct operation across the clock boundary.</li>
+</ul>
+
+<p><strong>Estimated time:</strong> 4-6 hours.</p>
+
+<h3>Expert: Build a Subsystem-Level Environment Reusing Block-Level VIP</h3>
+
+<p><strong>Task:</strong> The packet router is one block in a larger subsystem that includes:</p>
+
+<ul>
+  <li>A DMA engine that reads packets from memory and feeds them to the router.</li>
+  <li>A host CPU interface (AXI-Lite) that programs both DMA and router registers.</li>
+  <li>Shared SRAM for packet buffering.</li>
+</ul>
+
+<p>Build a subsystem-level environment that:</p>
+
+<ul>
+  <li>Reuses the packet router VIP (agents, RAL model) as-is.</li>
+  <li>Adds new agents for the DMA and AXI-Lite interfaces.</li>
+  <li>Creates a subsystem-level virtual sequencer that coordinates all agents.</li>
+  <li>Implements a subsystem reference model that predicts end-to-end behavior.</li>
+  <li>Merges coverage from block-level and subsystem-level runs.</li>
+</ul>
+
+<p><strong>Estimated time:</strong> 1-2 weeks.</p>
+
+<h2>15.10 Course Summary: Concept Map</h2>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 580 360" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow15a" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- Title -->
+    <rect x="200" y="5" width="180" height="28" rx="6" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="2"/>
+    <text x="290" y="24" fill="#0969da" text-anchor="middle" font-weight="700" font-size="13">UVM VERIFICATION</text>
+    <!-- Three pillars -->
+    <line x1="290" y1="33" x2="290" y2="48" stroke="#0969da" stroke-width="1.5"/>
+    <line x1="100" y1="48" x2="480" y2="48" stroke="#0969da" stroke-width="1.5"/>
+    <!-- Structure -->
+    <rect x="30" y="52" width="140" height="28" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="100" y="71" fill="#0969da" text-anchor="middle" font-weight="700">STRUCTURE</text>
+    <text x="30" y="98" fill="#1f2328" font-size="10">Agent  Env  Config  IF</text>
+    <text x="30" y="114" fill="#656d76" font-size="9">Drv  Mon  CfgObj  CB</text>
+    <text x="30" y="128" fill="#656d76" font-size="9">Seqr  AP  ConfDB</text>
+    <text x="30" y="142" fill="#656d76" font-size="9">FactoryOverride</text>
+    <!-- Stimulus -->
+    <rect x="220" y="52" width="140" height="28" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="290" y="71" fill="#0969da" text-anchor="middle" font-weight="700">STIMULUS</text>
+    <text x="220" y="98" fill="#1f2328" font-size="10">SeqItem  Seq  VSeq</text>
+    <text x="220" y="114" fill="#656d76" font-size="9">Fields  Constr  Comp</text>
+    <text x="220" y="128" fill="#656d76" font-size="9">CRC  Layer  Arb</text>
+    <text x="220" y="142" fill="#656d76" font-size="9">Dist  Fork  Join</text>
+    <!-- Checking -->
+    <rect x="410" y="52" width="140" height="28" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="480" y="71" fill="#0969da" text-anchor="middle" font-weight="700">CHECKING</text>
+    <text x="410" y="98" fill="#1f2328" font-size="10">Scoreb  Cover  RAL</text>
+    <text x="410" y="114" fill="#656d76" font-size="9">TLM  CovGrp  RegBlk</text>
+    <text x="410" y="128" fill="#656d76" font-size="9">FIFO  Cross  RegMap</text>
+    <text x="410" y="142" fill="#656d76" font-size="9">Pred  Bins  W1C</text>
+    <!-- Bottom row -->
+    <line x1="30" y1="168" x2="550" y2="168" stroke="#d0d7de" stroke-width="1" stroke-dasharray="4,3"/>
+    <!-- Timing -->
+    <rect x="30" y="180" width="140" height="28" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="100" y="199" fill="#f0883e" text-anchor="middle" font-weight="700">TIMING</text>
+    <text x="30" y="224" fill="#656d76" font-size="10">ClkBlk  Skew  ModPort</text>
+    <text x="30" y="240" fill="#656d76" font-size="10">CDC  Setup/Hold</text>
+    <!-- Lifecycle -->
+    <rect x="220" y="180" width="140" height="28" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="290" y="199" fill="#f0883e" text-anchor="middle" font-weight="700">LIFECYCLE</text>
+    <text x="220" y="224" fill="#656d76" font-size="10">Phases  Objections</text>
+    <text x="220" y="240" fill="#656d76" font-size="10">DrainTime  ResetHndl</text>
+    <text x="220" y="256" fill="#656d76" font-size="10">PhaseJump</text>
+    <!-- Extension -->
+    <rect x="410" y="180" width="140" height="28" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="480" y="199" fill="#f0883e" text-anchor="middle" font-weight="700">EXTENSION</text>
+    <text x="410" y="224" fill="#656d76" font-size="10">Callbacks  FactoryOvr</text>
+    <text x="410" y="240" fill="#656d76" font-size="10">TypeOverride</text>
+  </svg>
+  <div class="diagram-caption">UVM concept map showing relationships between all major topics</div>
+</div>
+
+<h3>Concept Dependencies (Read Left to Right)</h3>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 580 260" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow15b" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- SV Basics chain -->
+    <rect x="10" y="10" width="130" height="24" rx="4" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="75" y="26" fill="#0969da" text-anchor="middle" font-weight="600" font-size="11">SV Basics</text>
+    <line x1="140" y1="22" x2="168" y2="22" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow15b)"/>
+    <rect x="172" y="10" width="90" height="24" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="217" y="26" fill="#1f2328" text-anchor="middle" font-size="10">Interfaces</text>
+    <line x1="262" y1="22" x2="288" y2="22" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow15b)"/>
+    <rect x="292" y="10" width="100" height="24" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="342" y="26" fill="#1f2328" text-anchor="middle" font-size="10">Clocking Blks</text>
+    <line x1="392" y1="22" x2="418" y2="22" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow15b)"/>
+    <rect x="422" y="10" width="90" height="24" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="467" y="26" fill="#1f2328" text-anchor="middle" font-size="10">Assertions</text>
+    <!-- Classes chain -->
+    <line x1="140" y1="30" x2="168" y2="48" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="172" y="40" width="90" height="24" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="217" y="56" fill="#1f2328" text-anchor="middle" font-size="10">Classes</text>
+    <line x1="262" y1="52" x2="288" y2="52" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow15b)"/>
+    <rect x="292" y="40" width="110" height="24" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="347" y="56" fill="#1f2328" text-anchor="middle" font-size="10">UVM Base Classes</text>
+    <line x1="402" y1="48" x2="428" y2="48" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <text x="460" y="48" fill="#656d76" font-size="10">Factory, Config DB, Phases</text>
+    <!-- Separator -->
+    <line x1="10" y1="80" x2="560" y2="80" stroke="#d0d7de" stroke-width="1" stroke-dasharray="4,3"/>
+    <!-- UVM Basics -->
+    <rect x="10" y="92" width="100" height="24" rx="4" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="60" y="108" fill="#0969da" text-anchor="middle" font-weight="600" font-size="11">UVM Basics</text>
+    <!-- Row 1 -->
+    <line x1="110" y1="100" x2="138" y2="100" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="142" y="92" width="80" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="182" y="106" fill="#1f2328" text-anchor="middle" font-size="10">Seq Item</text>
+    <line x1="222" y1="100" x2="248" y2="100" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="252" y="92" width="90" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="297" y="106" fill="#1f2328" text-anchor="middle" font-size="10">Constraints</text>
+    <line x1="342" y1="100" x2="368" y2="100" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="372" y="92" width="80" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="412" y="106" fill="#1f2328" text-anchor="middle" font-size="10">Coverage</text>
+    <!-- Row 2 -->
+    <line x1="110" y1="104" x2="138" y2="124" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="142" y="116" width="80" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="182" y="130" fill="#1f2328" text-anchor="middle" font-size="10">Driver</text>
+    <line x1="222" y1="126" x2="248" y2="126" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="252" y="116" width="90" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="297" y="130" fill="#1f2328" text-anchor="middle" font-size="10">Sequences</text>
+    <line x1="342" y1="126" x2="368" y2="126" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="372" y="116" width="90" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="417" y="130" fill="#1f2328" text-anchor="middle" font-size="10">Scoreboard</text>
+    <!-- Row 3 -->
+    <line x1="110" y1="104" x2="138" y2="148" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="142" y="140" width="80" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="182" y="154" fill="#1f2328" text-anchor="middle" font-size="10">Monitor</text>
+    <line x1="222" y1="150" x2="248" y2="150" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="252" y="140" width="90" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="297" y="154" fill="#1f2328" text-anchor="middle" font-size="10">Virtual Seq</text>
+    <line x1="342" y1="150" x2="368" y2="150" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="372" y="140" width="60" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="402" y="154" fill="#1f2328" text-anchor="middle" font-size="10">RAL</text>
+    <!-- Row 4 -->
+    <line x1="110" y1="104" x2="138" y2="172" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="142" y="164" width="80" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="182" y="178" fill="#1f2328" text-anchor="middle" font-size="10">Agent</text>
+    <line x1="222" y1="174" x2="248" y2="174" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="252" y="164" width="90" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="297" y="178" fill="#1f2328" text-anchor="middle" font-size="10">Callbacks</text>
+    <line x1="342" y1="174" x2="368" y2="174" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="372" y="164" width="90" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="417" y="178" fill="#1f2328" text-anchor="middle" font-size="10">Performance</text>
+    <!-- Row 5 -->
+    <line x1="110" y1="104" x2="138" y2="196" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="142" y="188" width="80" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="182" y="202" fill="#1f2328" text-anchor="middle" font-size="10">Env</text>
+    <line x1="222" y1="198" x2="248" y2="198" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="252" y="188" width="90" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="297" y="202" fill="#1f2328" text-anchor="middle" font-size="10">Objections</text>
+    <line x1="342" y1="198" x2="368" y2="198" stroke="#0969da" stroke-width="1" marker-end="url(#arrow15b)"/>
+    <rect x="372" y="188" width="90" height="20" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="417" y="202" fill="#1f2328" text-anchor="middle" font-size="10">Regression</text>
+  </svg>
+  <div class="diagram-caption">Learning dependency graph for UVM concepts</div>
+</div>
+
+<h2>15.11 Where to Go from Here</h2>
+
+<h3>Recommended Books</h3>
+
+<ol>
+  <li><strong>&ldquo;The UVM Primer&rdquo; by Ray Salemi</strong> &mdash; Excellent beginner-to-intermediate guide
+    with a test-driven teaching approach.</li>
+  <li><strong>&ldquo;SystemVerilog for Verification&rdquo; by Chris Spear and Greg Tumbush</strong> &mdash;
+    Comprehensive SystemVerilog reference with strong verification focus.</li>
+  <li><strong>&ldquo;A Practical Guide to Adopting the Universal Verification Methodology&rdquo;
+    by Sharon Rosenberg and Kathleen Meade</strong> &mdash; Official Cadence UVM guide with
+    production patterns.</li>
+  <li><strong>&ldquo;Advanced UVM&rdquo; by Brian Hunter</strong> &mdash; Covers advanced topics like performance
+    optimization, layered sequences, and VIP design.</li>
+</ol>
+
+<h3>Online Resources</h3>
+
+<ul>
+  <li><strong>Verification Academy (verificationacademy.com)</strong> &mdash; Free courses, webinars,
+    and cookbooks from Siemens EDA.</li>
+  <li><strong>DVCon Papers</strong> &mdash; Annual conference papers on cutting-edge verification.</li>
+  <li><strong>UVM Reference Manual (IEEE 1800.2)</strong> &mdash; The official standard.</li>
+  <li><strong>GitHub UVM examples</strong> &mdash; Search for &ldquo;uvm example&rdquo; for real projects.</li>
+</ul>
+
+<h3>Skills to Develop Next</h3>
+
+<ol>
+  <li><strong>Formal verification</strong> &mdash; Learn SVA (SystemVerilog Assertions) for property
+    checking that complements simulation.</li>
+  <li><strong>Coverage closure techniques</strong> &mdash; Learn to analyze coverage reports and
+    write targeted tests for uncovered bins.</li>
+  <li><strong>Performance profiling</strong> &mdash; Learn to use simulator profilers to find and
+    fix bottlenecks.</li>
+  <li><strong>VIP development</strong> &mdash; Build protocol-specific VIP (AXI, PCIe, USB) that
+    can be reused across projects.</li>
+  <li><strong>System-level verification</strong> &mdash; Learn to build environments that verify
+    multiple blocks together, reusing block-level VIP.</li>
+  <li><strong>Portable Stimulus Standard (PSS)</strong> &mdash; The emerging standard for creating
+    reusable test intent across simulation, emulation, and silicon.</li>
+</ol>
+
+<h2>15.12 Final Quiz: 20 Comprehensive Questions</h2>
+
+<div class="quiz-section">
+  <div class="quiz-header">Final Comprehensive Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> What is the UVM factory, and why is it important?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>The UVM factory is a mechanism that creates objects by type name rather
+        than direct construction (<code>type_id::create()</code> instead of <code>new()</code>). It is
+        important because it enables <strong>type overrides</strong>: you can substitute a derived
+        class for a base class without changing any code that instantiates it. This
+        is essential for test-specific customization.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> Explain the difference between <code>uvm_object</code> and <code>uvm_component</code>. Give an example of each.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>uvm_object</code> is the base for <strong>data</strong> (no hierarchy, no phases).
+        Examples: sequence items, configuration objects, transactions.
+        <code>uvm_component</code> is the base for <strong>structural elements</strong> (hierarchy, phases,
+        factory registration). Examples: drivers, monitors, agents, environments.
+        A sequence item extends <code>uvm_object</code>; a driver extends <code>uvm_component</code>.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> A driver's <code>build_phase</code> cannot find its virtual interface in <code>config_db</code>. List three possible causes.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>(1) The <code>set()</code> call used the wrong hierarchical path. (2) The <code>set()</code>
+        was called too late (after the driver's <code>build_phase</code>). (3) The key string in
+        <code>set()</code> does not match the key in <code>get()</code>. (4) The interface was never assigned
+        in the top-level testbench module.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> Draw (in ASCII) the TLM connection path from a monitor's analysis port to a scoreboard's analysis FIFO.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+<pre><code>pkt_monitor                   pkt_scoreboard
++----------+                 +---------------+
+|          |   write()       |               |
+| ap ------+----------------&gt;| input_export  |
+|  (analysis_port)           |  (analysis_   |
+|          |                 |   imp/FIFO)   |
++----------+                 +---------------+</code></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> What is the purpose of <code>post_randomize()</code> in a sequence item?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>post_randomize()</code> runs automatically after <code>randomize()</code> succeeds.
+        It is used to compute derived fields (like CRC) that depend on randomized
+        values, or to apply transformations (like error injection) that cannot be
+        expressed as constraints.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q6.</strong> A simulation ends at time 0. What is the most likely cause?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>No component raised an objection in <code>run_phase</code>. The objection count
+        starts at zero, nobody incremented it, so UVM immediately ends the phase. Fix:
+        add <code>phase.raise_objection(this)</code> and <code>phase.drop_objection(this)</code> in the test.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q7.</strong> Explain the difference between <code>get_next_item()</code>/<code>item_done()</code> and <code>try_next_item()</code> in the driver.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>get_next_item()</code> is <strong>blocking</strong> &mdash; it waits until a sequence provides
+        an item. <code>try_next_item()</code> is <strong>non-blocking</strong> &mdash; it returns null immediately
+        if no item is available. Use <code>try_next_item()</code> when the driver needs to do
+        something useful (like driving idle patterns) when no transaction is ready.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q8.</strong> What does the <code>volatile</code> flag mean when configuring a <code>uvm_reg_field</code>?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>volatile = 1</code> tells the RAL that the field's value can change without
+        software intervention (e.g., a hardware counter, a status bit set by an FSM).
+        The RAL uses this to decide whether the mirror might be stale. Built-in test
+        sequences skip volatile fields because their values are unpredictable.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q9.</strong> A W1C register field currently holds <code>0x0A</code>. You write <code>0x08</code> to it. What is the new value?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>New value = <code>0x0A &amp; ~0x08 = 0x0A &amp; 0xF7 = 0x02</code>. Bit 3 was 1 in both
+        the current value and the written data, so it gets cleared. Bit 1 was 1 in the
+        current value but 0 in the written data, so it remains set.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q10.</strong> Explain the adapter pattern in RAL. What do <code>reg2bus()</code> and <code>bus2reg()</code> do?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>The adapter converts between RAL's abstract <code>uvm_reg_bus_op</code> and the
+        bus agent's concrete sequence item. <code>reg2bus()</code> converts a RAL operation
+        (address, data, read/write) into a protocol-specific transaction (e.g.,
+        <code>apb_seq_item</code>). <code>bus2reg()</code> converts an observed bus response back into RAL
+        format so the predictor can update the mirror.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q11.</strong> What is the difference between <code>mirror()</code> with <code>UVM_CHECK</code> and <code>read()</code> followed by manual comparison?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>mirror(UVM_CHECK)</code> reads the DUT, updates the mirror, AND
+        automatically compares the read value against the mirror's expected value. It
+        reports a UVM_ERROR on mismatch. <code>read()</code> only reads the DUT and returns the
+        value; it does not compare against anything. You must write your own comparison
+        logic after <code>read()</code>.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q12.</strong> Why should you use <code>#1step</code> input skew in a clocking block instead of <code>#0</code>?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>#1step</code> samples in the <strong>Preponed</strong> region (the very first region,
+        before any evaluation). <code>#0</code> samples in the <strong>Observed</strong> region (after NBA
+        updates). <code>#1step</code> is strictly safer because it is guaranteed to see only
+        values from the previous time step, with no possible contamination from
+        same-step activity. In rare cases, <code>#0</code> can see partially updated values.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q13.</strong> Name three UVM phases that are functions (not tasks) and explain why they cannot consume simulation time.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>build_phase</code>, <code>connect_phase</code>, and <code>report_phase</code> are functions. As
+        functions (not tasks), they cannot contain <code>@</code>, <code>#</code>, <code>wait</code>, or any other
+        time-consuming constructs. This ensures structural setup happens at time 0
+        without advancing simulation time, and reporting happens instantaneously after
+        the simulation run completes.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q14.</strong> What is a virtual sequencer? When would you use one versus starting sequences directly on agent sequencers?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>A virtual sequencer holds <strong>handles</strong> to real sequencers inside agents
+        but does not drive any interface itself. Use it when a test needs to coordinate
+        stimulus across multiple agents (e.g., configure DUT via APB, then send packets
+        on multiple channels simultaneously). Use direct sequencer starts for
+        single-agent tests where coordination is unnecessary.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q15.</strong> Explain the difference between <code>uvm_config_db::set()</code> and <code>uvm_config_db::get()</code>. Who typically calls each?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>set()</code> stores a value in the configuration database, keyed by scope
+        path and field name. It is typically called by <strong>parents</strong> (tests, environments)
+        to configure <strong>children</strong>. <code>get()</code> retrieves a value from the database. It is
+        typically called by <strong>children</strong> (agents, drivers, monitors) to read their
+        configuration. The hierarchical scoping ensures children find values set by
+        their specific parent.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q16.</strong> You want to inject errors into a driver without modifying its source. Describe two approaches.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>(1) <strong>Callbacks:</strong> Register a <code>pre_drive</code> callback that modifies the
+        transaction before the driver sends it. The driver code has hook points where
+        callbacks execute. (2) <strong>Factory override:</strong> Register a derived driver class
+        that overrides <code>drive_packet()</code> to inject errors. All instances of the base
+        driver are automatically replaced.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q17.</strong> What is the three-value model in RAL (mirror, desired, actual)? When does <code>update()</code> generate a bus transaction?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><strong>Mirror</strong> = what the RAL believes the DUT register holds (updated by
+        predictor). <strong>Desired</strong> = what the test wants the register to hold (set via
+        <code>set()</code>). <strong>Actual</strong> = the true DUT value (only known after a read/peek).
+        <code>update()</code> generates a bus transaction <strong>only</strong> when desired differs from
+        mirror. If they match, no transaction is needed.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q18.</strong> A regression of 1000 random seeds shows 5 failures. All 5 have different symptoms. What is your debug strategy?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>(1) Reproduce each failure using its specific seed. (2) For each,
+        enable <code>+UVM_VERBOSITY=UVM_DEBUG</code> and examine the log around the failure.
+        (3) Look for common patterns: are all 5 on the same channel? Same register?
+        Same phase of simulation? (4) If symptoms differ, they may be independent bugs.
+        Fix the easiest one first, re-run all 5 seeds, and see if any are resolved.
+        (5) Use waveform correlation to match transaction-level events to signal-level behavior.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q19.</strong> You are building a VIP for a new protocol. List the minimum set of components you need to deliver.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Minimum VIP components: (1) <strong>SystemVerilog interface</strong> with clocking
+        blocks, modports, and protocol assertions. (2) <strong>Sequence item</strong> with fields,
+        constraints, <code>do_compare</code>, <code>do_copy</code>, <code>convert2string</code>. (3) <strong>Driver</strong> that
+        translates sequence items to pin activity. (4) <strong>Monitor</strong> that reconstructs
+        transactions and broadcasts via analysis port. (5) <strong>Sequencer</strong> (usually a
+        thin parameterized wrapper). (6) <strong>Agent</strong> that encapsulates the above with
+        active/passive configuration. (7) <strong>Agent configuration object</strong>. (8) A
+        <strong>package</strong> file that imports everything correctly.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q20.</strong> You have an agent with a driver, monitor, and sequencer. The agent is set to <code>UVM_PASSIVE</code>. Which components are created?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Only the <strong>monitor</strong> is created. The driver and sequencer are NOT
+        created in passive mode. The agent can only observe the interface, not drive it.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>Congratulations</h2>
+
+<p>You have completed the full UVM tutorial. Starting from a blank page, you have
+learned to build every component of a production-quality verification environment:</p>
+
+<ul>
+  <li><strong>Lesson 0-3:</strong> UVM fundamentals, sequence items, drivers, monitors</li>
+  <li><strong>Lesson 4-6:</strong> Agents, environments, configuration, factory</li>
+  <li><strong>Lesson 7-8:</strong> Sequences, scoreboards, coverage</li>
+  <li><strong>Lesson 9-10:</strong> Virtual sequences, TLM, advanced agents</li>
+  <li><strong>Lesson 11:</strong> Register Abstraction Layer (RAL)</li>
+  <li><strong>Lesson 12:</strong> Callbacks, objections, phases</li>
+  <li><strong>Lesson 13:</strong> Clocking blocks, timing, synchronization</li>
+  <li><strong>Lesson 14:</strong> Advanced patterns, performance, scaling</li>
+  <li><strong>Lesson 15:</strong> Complete project integration</li>
+</ul>
+
+<p>The packet router testbench you have studied is a genuine, working verification
+environment. The patterns it demonstrates &mdash; parameterized agents, configurable
+environments, layered sequences, RAL integration, protocol assertions &mdash; are the
+same patterns used in production ASICs and FPGAs worldwide.</p>
+
+<p><strong>Your next step:</strong> Pick a design you care about, copy the <code>project_template/</code>
+directory, and start building. The best way to learn verification is to verify
+something real.</p>
+
+<p>Good luck, and welcome to the verification engineering community.</p>
+
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-14" onclick="UVMTutorial.navigateToLesson(14);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn" href="#" onclick="UVMTutorial.showLanding();return false">Back to Home</a>
+</div>

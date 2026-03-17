@@ -1,0 +1,1099 @@
+<!-- Lesson 11 content -->
+<h1>Lesson 11: UVM RAL &mdash; The Register Abstraction Layer Deep Dive</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 60-90 minutes</span>
+  <span><strong>Prerequisites:</strong> Lessons 0-10 (Agents, Environments, Sequences, TLM)</span>
+</div>
+
+<p>If you have ever written a test that manually drives APB address <code>0x014</code> with data
+<code>0x0000_0003</code> and then hoped you remembered the bit-field layout correctly, this
+lesson is for you. The UVM Register Abstraction Layer (RAL) replaces magic numbers
+with named objects, gives you built-in checking, and provides a single source of
+truth for your entire register specification.</p>
+
+<p>By the end of this lesson you will be able to:</p>
+
+<ol>
+  <li>Explain the four-level RAL hierarchy (field, register, block, map).</li>
+  <li>Build a complete register model for the packet router.</li>
+  <li>Connect the model to a bus agent through an adapter.</li>
+  <li>Use the three-value mirror model (mirror, desired, actual).</li>
+  <li>Run built-in register test sequences without writing a single checker.</li>
+  <li>Debug the most common RAL integration failures.</li>
+</ol>
+
+<h2>11.1 Why RAL? Abstracting Register Access</h2>
+
+<p>Without RAL, every test that touches a DUT register must know:</p>
+
+<ul>
+  <li>The bus protocol (APB setup/access phase timing).</li>
+  <li>The exact address offset of every register.</li>
+  <li>The bit positions and widths of every field.</li>
+  <li>The access policy (read-only? write-1-to-clear? volatile?).</li>
+</ul>
+
+<p>That information ends up <strong>copy-pasted</strong> across dozens of sequences, making the
+testbench brittle: one register-map change means updating every test.</p>
+
+<p>RAL solves this by providing a <strong>software model</strong> of the hardware registers. Tests
+interact with named register and field objects:</p>
+
+<pre><code>// WITHOUT RAL -- fragile, error-prone
+apb_write(12'h010, 32'h0000_0001);   // What register? What field? What does 1 mean?
+
+// WITH RAL -- self-documenting, maintainable
+reg_model.channel_enable.ch_en.set(4'hF);
+reg_model.channel_enable.update(status, UVM_FRONTDOOR);</code></pre>
+
+<p>The RAL framework converts the high-level <code>update()</code> call into the correct bus
+transaction automatically. If the register address changes, you update the model
+in <strong>one place</strong> and every test keeps working.</p>
+
+<h2>11.2 RAL Architecture: Fields, Registers, Blocks, Maps</h2>
+
+<p>The RAL uses a four-level hierarchy. Think of it like a filing cabinet:</p>
+
+<div class="diagram-container">
+  <img src="images/ral-hierarchy.svg" alt="RAL four-level hierarchy: fields inside registers inside blocks with maps">
+  <div class="diagram-caption">RAL four-level hierarchy &mdash; fields, registers, blocks, and maps</div>
+</div>
+
+<h3>Level 1: <code>uvm_reg_field</code></h3>
+
+<p>The smallest unit. Each field has:</p>
+<ul>
+  <li>A <strong>parent register</strong></li>
+  <li>A <strong>bit width</strong> and <strong>LSB position</strong></li>
+  <li>An <strong>access policy</strong> (RW, RO, W1C, RC, WO, etc.)</li>
+  <li>A <strong>reset value</strong></li>
+  <li>A <strong>volatility</strong> flag (can hardware change it unexpectedly?)</li>
+</ul>
+
+<h3>Level 2: <code>uvm_reg</code></h3>
+
+<p>A collection of fields that share a single address. A register has:</p>
+<ul>
+  <li>A fixed <strong>width</strong> (typically 32 bits for APB)</li>
+  <li>One or more fields that tile the register without overlap</li>
+</ul>
+
+<h3>Level 3: <code>uvm_reg_block</code></h3>
+
+<p>The top-level container. It holds:</p>
+<ul>
+  <li>All register instances</li>
+  <li>One or more address maps</li>
+  <li>Optionally, sub-blocks for hierarchical designs (SoC-level reuse)</li>
+</ul>
+
+<h3>Level 4: <code>uvm_reg_map</code></h3>
+
+<p>Associates each register with an <strong>address offset</strong> and defines:</p>
+<ul>
+  <li>Bus width (e.g., 4 bytes for 32-bit APB)</li>
+  <li>Endianness</li>
+  <li>Base address</li>
+</ul>
+
+<p>A single block can have multiple maps (e.g., one for APB, another for AXI)
+pointing to the same registers at different addresses.</p>
+
+<h2>11.3 Access Policies: RW, RO, W1C, RC, and More</h2>
+
+<p>The access policy tells the RAL how the hardware responds to reads and writes.
+Getting this wrong is one of the most common RAL bugs.</p>
+
+<table>
+  <thead>
+    <tr><th>Policy</th><th>Read Returns</th><th>Write Effect</th><th>Example Use</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>RW</code></td><td>Last written value</td><td>Updates value</td><td>Control registers</td></tr>
+    <tr><td><code>RO</code></td><td>Hardware value</td><td>Ignored</td><td>Status counters</td></tr>
+    <tr><td><code>W1C</code></td><td>Current value</td><td>Writing 1 clears the bit</td><td>Interrupt status</td></tr>
+    <tr><td><code>RC</code></td><td>Current value, then clears</td><td>N/A</td><td>Event counters</td></tr>
+    <tr><td><code>WO</code></td><td>Undefined/0</td><td>Updates value</td><td>Command registers</td></tr>
+    <tr><td><code>W1S</code></td><td>Current value</td><td>Writing 1 sets the bit</td><td>Force registers</td></tr>
+    <tr><td><code>WC</code></td><td>Current value</td><td>Any write clears</td><td>Clear-on-write</td></tr>
+  </tbody>
+</table>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall: W1C Prediction</div>
+  <div class="pitfall-content">
+    <p>When the RAL predicts the result of a W1C write, it computes:</p>
+    <pre><code>new_value = old_value &amp; ~written_value</code></pre>
+    <p>This means writing <code>0x0000_0007</code> to a W1C status register with value <code>0x0000_0005</code>
+    produces <code>0x0000_0005 &amp; ~0x0000_0007 = 0x0000_0000</code>. Every bit you write as 1
+    gets cleared; bits you write as 0 are untouched.</p>
+    <p>If your DUT implements W1C differently (some designs use different conventions),
+    the RAL mirror will drift out of sync.</p>
+  </div>
+</div>
+
+<h2>11.4 Building the Packet Router Register Model</h2>
+
+<p>Let us walk through the actual register model from our project. Open
+<code>tb/ral/pkt_router_reg_model.sv</code> and follow along.</p>
+
+<h3>Step 1: Define a Register Class</h3>
+
+<p>Each register type is a class extending <code>uvm_reg</code>:</p>
+
+<pre><code>class pkt_router_channel_enable_reg extends uvm_reg;
+    `uvm_object_utils(pkt_router_channel_enable_reg)
+
+    rand uvm_reg_field ch_en;       // [3:0] - Channel enable bits
+    rand uvm_reg_field reserved;    // [31:4] - Reserved bits
+
+    function new(string name = "pkt_router_channel_enable_reg");
+        // 32-bit register, no coverage model
+        super.new(name, 32, UVM_NO_COVERAGE);
+    endfunction
+
+    virtual function void build();
+        ch_en    = uvm_reg_field::type_id::create("ch_en");
+        reserved = uvm_reg_field::type_id::create("reserved");
+
+        //          parent | size | lsb | access | volatile | reset | has_reset | rand | ind_access
+        ch_en.configure(this, 4,  0, "RW",  0, 4'h0,  1, 1, 0);
+        reserved.configure(this, 28, 4, "RO", 0, 28'h0, 1, 0, 0);
+    endfunction
+endclass</code></pre>
+
+<p>Key observations:</p>
+
+<ul>
+  <li>The constructor passes the register <strong>width</strong> (32) to <code>super.new()</code>.</li>
+  <li><code>build()</code> is a <strong>regular method</strong>, not <code>build_phase()</code>. It is called manually.</li>
+  <li><code>configure()</code> takes nine positional arguments &mdash; getting the order wrong is a
+    classic source of bugs.</li>
+  <li>Fields marked <code>rand</code> can be randomized for constrained-random register testing.</li>
+</ul>
+
+<h3>Step 2: Define a W1C Register</h3>
+
+<p>The status register demonstrates the W1C pattern used for error/interrupt flags:</p>
+
+<pre><code>class pkt_router_status_reg extends uvm_reg;
+    rand uvm_reg_field overflow;    // [0] W1C
+    rand uvm_reg_field underflow;   // [1] W1C
+    rand uvm_reg_field parity_err;  // [2] W1C
+    rand uvm_reg_field timeout;     // [3] W1C
+    rand uvm_reg_field busy;        // [4] RO -- hardware controlled
+
+    virtual function void build();
+        // W1C fields are marked volatile=1 because hardware can set them
+        overflow.configure(this, 1, 0, "W1C", 1, 1'b0, 1, 0, 0);
+        underflow.configure(this, 1, 1, "W1C", 1, 1'b0, 1, 0, 0);
+        // ...
+        busy.configure(this, 1, 4, "RO", 1, 1'b0, 1, 0, 0);
+    endfunction
+endclass</code></pre>
+
+<p>Notice that volatile is set to <code>1</code> for W1C and RO fields. This tells the RAL that
+hardware might change the value at any time, so the mirror might not always match.</p>
+
+<h3>Step 3: Assemble the Register Block</h3>
+
+<pre><code>class pkt_router_reg_block extends uvm_reg_block;
+    `uvm_object_utils(pkt_router_reg_block)
+
+    rand pkt_router_channel_enable_reg   channel_enable;
+    rand pkt_router_channel_priority_reg channel_priority[4];
+    rand pkt_router_status_reg           status;
+    rand pkt_router_error_count_reg      error_count[4];
+    // ... more registers ...
+
+    uvm_reg_map apb_map;
+
+    virtual function void build();
+        // 1. Create each register
+        channel_enable = pkt_router_channel_enable_reg::type_id::create("channel_enable");
+        channel_enable.configure(this, null, "");  // parent=this
+        channel_enable.build();
+
+        // 2. Create address map
+        apb_map = create_map("apb_map", 'h0, 4, UVM_LITTLE_ENDIAN);
+
+        // 3. Add registers with offsets
+        apb_map.add_reg(channel_enable, 'h00, "RW");
+
+        foreach (channel_priority[i])
+            apb_map.add_reg(channel_priority[i], 'h04 + (i * 4), "RW");
+
+        // ... add all other registers ...
+
+        // 4. LOCK the model -- no more modifications allowed
+        lock_model();
+    endfunction
+endclass</code></pre>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall: Forgetting <code>lock_model()</code></div>
+  <div class="pitfall-content">
+    <p>If you forget to call <code>lock_model()</code> at the end of <code>build()</code>, the RAL will not
+    compute its internal lookup tables. Reads and writes will fail with cryptic errors
+    like &ldquo;register not found in map&rdquo; or simply produce wrong addresses.</p>
+    <p><strong>Always call <code>lock_model()</code> as the last step in a register block's <code>build()</code>.</strong></p>
+  </div>
+</div>
+
+<h2>11.5 The Adapter Pattern: Converting Register Operations to Bus Transactions</h2>
+
+<p>The RAL does not know how to drive APB signals. It generates abstract
+<code>uvm_reg_bus_op</code> structures. An <strong>adapter</strong> converts these to and from your
+specific bus agent's sequence items.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 540 100" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow11a" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+      <marker id="arrow11aR" markerWidth="8" markerHeight="6" refX="0" refY="3" orient="auto"><path d="M8,0 L0,3 L8,6Z" fill="#0969da"/></marker>
+    </defs>
+    <rect x="10" y="10" width="140" height="70" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="80" y="36" fill="#1f2328" text-anchor="middle" font-weight="600">RAL Model</text>
+    <text x="80" y="54" fill="#656d76" text-anchor="middle" font-size="11">reg.write()</text>
+    <line x1="150" y1="32" x2="188" y2="32" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11a)"/>
+    <line x1="188" y1="58" x2="150" y2="58" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11aR)"/>
+    <rect x="192" y="10" width="140" height="70" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="262" y="36" fill="#0969da" text-anchor="middle" font-weight="600">Adapter</text>
+    <text x="262" y="52" fill="#1f2328" text-anchor="middle" font-size="10">reg2bus() / bus2reg()</text>
+    <line x1="332" y1="32" x2="370" y2="32" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11a)"/>
+    <line x1="370" y1="58" x2="332" y2="58" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11aR)"/>
+    <rect x="374" y="10" width="140" height="70" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="444" y="36" fill="#1f2328" text-anchor="middle" font-weight="600">APB Agent</text>
+    <text x="444" y="52" fill="#656d76" text-anchor="middle" font-size="10">Driver / Monitor</text>
+  </svg>
+  <div class="diagram-caption">Adapter converts between RAL operations and bus agent transactions</div>
+</div>
+
+<p>An adapter extends <code>uvm_reg_adapter</code> and implements two methods:</p>
+
+<pre><code>class apb_reg_adapter extends uvm_reg_adapter;
+    `uvm_object_utils(apb_reg_adapter)
+
+    function new(string name = "apb_reg_adapter");
+        super.new(name);
+        // IMPORTANT: These two flags must match your protocol
+        supports_byte_enable = 0;   // APB uses full-word access
+        provides_responses   = 0;   // We use auto-prediction, not response-based
+    endfunction
+
+    // Convert a RAL operation into an APB sequence item
+    virtual function uvm_sequence_item reg2bus(const ref uvm_reg_bus_op rw);
+        apb_seq_item apb_txn = apb_seq_item::type_id::create("apb_txn");
+        apb_txn.addr  = rw.addr;
+        apb_txn.data  = rw.data;
+        apb_txn.write = (rw.kind == UVM_WRITE);
+        return apb_txn;
+    endfunction
+
+    // Convert an APB response back into RAL format
+    virtual function void bus2reg(uvm_sequence_item bus_item,
+                                  ref uvm_reg_bus_op rw);
+        apb_seq_item apb_txn;
+        if (!$cast(apb_txn, bus_item))
+            `uvm_fatal("ADAPTER", "Failed to cast bus_item to apb_seq_item")
+
+        rw.addr   = apb_txn.addr;
+        rw.data   = apb_txn.data;
+        rw.kind   = apb_txn.write ? UVM_WRITE : UVM_READ;
+        rw.status = UVM_IS_OK;
+    endfunction
+endclass</code></pre>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall: <code>provides_responses</code></div>
+  <div class="pitfall-content">
+    <p>If you set <code>provides_responses = 1</code>, the RAL expects the sequencer to return a
+    response item via <code>put_response()</code>. If your sequencer does not do this, the RAL
+    will hang waiting for a response that never comes.</p>
+    <p><strong>Rule of thumb:</strong> Use <code>provides_responses = 0</code> with auto-prediction unless you
+    have a compelling reason to do otherwise.</p>
+  </div>
+</div>
+
+<h2>11.6 The Predictor: Keeping the Model in Sync</h2>
+
+<p>The <strong>predictor</strong> updates the RAL mirror after each bus transaction. Without it,
+the mirror stays at reset values forever &mdash; reads will &ldquo;pass&rdquo; even when the DUT
+returns garbage, because the RAL does not know what to expect.</p>
+
+<h3>Implicit vs. Explicit Prediction</h3>
+
+<table>
+  <thead>
+    <tr><th>Mode</th><th>How it Works</th><th>Pros</th><th>Cons</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Implicit (auto)</strong></td>
+      <td>RAL updates mirror immediately after <code>reg.write()</code> returns</td>
+      <td>Simple setup</td>
+      <td>Cannot track DUT-initiated changes</td>
+    </tr>
+    <tr>
+      <td><strong>Explicit</strong></td>
+      <td>A <code>uvm_reg_predictor</code> component watches the bus monitor's analysis port and updates the mirror for every observed transaction</td>
+      <td>Catches all traffic, including DUT-initiated</td>
+      <td>Requires wiring to monitor</td>
+    </tr>
+  </tbody>
+</table>
+
+<h4>Setting Up Auto-Prediction (Implicit)</h4>
+
+<pre><code>// In the environment's connect_phase:
+reg_model.apb_map.set_auto_predict(1);</code></pre>
+
+<p>That is it. Every <code>reg.write()</code> or <code>reg.read()</code> automatically updates the mirror.
+However, if the DUT autonomously changes a register (e.g., a hardware counter
+increments), the mirror will not know.</p>
+
+<h4>Setting Up Explicit Prediction</h4>
+
+<pre><code>class pkt_router_env extends uvm_env;
+    uvm_reg_predictor #(apb_seq_item) apb_predictor;
+
+    virtual function void build_phase(uvm_phase phase);
+        // ...
+        apb_predictor = uvm_reg_predictor#(apb_seq_item)::type_id::create(
+            "apb_predictor", this);
+    endfunction
+
+    virtual function void connect_phase(uvm_phase phase);
+        // Wire the predictor
+        apb_predictor.map     = reg_model.apb_map;
+        apb_predictor.adapter = apb_adapter;
+
+        // Connect the APB monitor's analysis port to the predictor
+        m_apb_agent.mon.ap.connect(apb_predictor.bus_in);
+    endfunction
+endclass</code></pre>
+
+<p>Now, <strong>any</strong> APB transaction observed by the monitor &mdash; whether initiated by the
+RAL, by a raw sequence, or by another master &mdash; updates the mirror.</p>
+
+<h2>11.7 Predict: Test Your Understanding</h2>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: What happens without a predictor?</div>
+  <div class="predict-content">
+    <p>What happens if you read a register without a predictor connected (and auto-predict is off)?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>The <code>reg.read()</code> method will return the data from the bus (the actual DUT value),
+        but the RAL mirror will <strong>not</strong> be updated. If you later call <code>reg.get()</code> to check
+        the mirror, it will still show the <strong>reset value</strong> (or whatever the last predicted
+        value was). Any <code>mirror()</code> call that compares mirror vs. DUT will see a mismatch,
+        not because the DUT is wrong, but because the mirror was never updated.</p>
+        <p><strong>Lesson:</strong> Always connect a predictor or enable auto-predict. There is no useful
+        middle ground.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: When to use backdoor access?</div>
+  <div class="predict-content">
+    <p>When would you use backdoor access instead of frontdoor? Think about simulation speed and debug scenarios.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Backdoor access bypasses the bus entirely and reads/writes the DUT register
+        through the simulator's hierarchical path (e.g., <code>dut.ch_enable</code>). Use it when:</p>
+        <ol>
+          <li><strong>Speed:</strong> You need to initialize hundreds of registers quickly (backdoor is
+            instantaneous &mdash; no bus cycles consumed).</li>
+          <li><strong>Checking:</strong> You want to verify the actual hardware value without side effects
+            (some registers are RC &mdash; reading via frontdoor would clear them).</li>
+          <li><strong>Debug:</strong> The bus agent is not working yet but you need to test register logic.</li>
+          <li><strong>Reset verification:</strong> Quickly read all registers to confirm reset values
+            without consuming simulation time.</li>
+        </ol>
+        <p><strong>Caution:</strong> Backdoor access bypasses the bus, so it will not trigger protocol
+        checkers, coverage, or bus monitors. Never use it as a substitute for frontdoor
+        testing of the bus interface itself.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>11.8 Frontdoor vs. Backdoor Access</h2>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 260" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow11b" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- Frontdoor side -->
+    <text x="120" y="18" fill="#0969da" text-anchor="middle" font-weight="700" font-size="13">FRONTDOOR</text>
+    <rect x="50" y="28" width="140" height="40" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="120" y="48" fill="#1f2328" text-anchor="middle" font-weight="600">reg.write(front)</text>
+    <line x1="120" y1="68" x2="120" y2="88" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11b)"/>
+    <rect x="50" y="92" width="140" height="40" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="120" y="112" fill="#1f2328" text-anchor="middle">Adapter reg2bus()</text>
+    <line x1="120" y1="132" x2="120" y2="152" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11b)"/>
+    <rect x="50" y="156" width="140" height="40" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="120" y="180" fill="#1f2328" text-anchor="middle">APB Driver</text>
+    <line x1="120" y1="196" x2="120" y2="210" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11b)"/>
+    <!-- Backdoor side -->
+    <text x="420" y="18" fill="#0969da" text-anchor="middle" font-weight="700" font-size="13">BACKDOOR</text>
+    <rect x="350" y="28" width="140" height="40" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="420" y="48" fill="#1f2328" text-anchor="middle" font-weight="600">reg.write(back)</text>
+    <line x1="420" y1="68" x2="420" y2="88" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11b)"/>
+    <rect x="350" y="92" width="140" height="50" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="420" y="114" fill="#1f2328" text-anchor="middle">Simulator hierarchy</text>
+    <text x="420" y="130" fill="#656d76" text-anchor="middle" font-size="10">poke/peek</text>
+    <line x1="420" y1="142" x2="420" y2="210" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11b)"/>
+    <text x="420" y="200" fill="#656d76" text-anchor="middle" font-size="10">Direct RTL access</text>
+    <!-- DUT -->
+    <rect x="200" y="214" width="140" height="36" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="2"/>
+    <text x="270" y="237" fill="#0969da" text-anchor="middle" font-weight="700" font-size="14">DUT</text>
+    <text x="270" y="236" fill="#656d76" text-anchor="middle" font-size="10">(no bus cycles)</text>
+  </svg>
+  <div class="diagram-caption">Frontdoor access goes through the bus; backdoor access uses simulator hierarchy</div>
+</div>
+
+<h3>API Comparison</h3>
+
+<pre><code>uvm_status_e status;
+
+// Frontdoor write -- goes through APB agent, takes simulation time
+reg_model.channel_enable.write(status, 32'h0000_000F, UVM_FRONTDOOR);
+
+// Backdoor write -- instant, no bus transaction
+reg_model.channel_enable.write(status, 32'h0000_000F, UVM_BACKDOOR);
+
+// Frontdoor read
+reg_model.channel_enable.read(status, rdata, UVM_FRONTDOOR);
+
+// Backdoor peek (read without side effects)
+reg_model.channel_enable.peek(status, rdata);
+
+// Backdoor poke (write without going through bus)
+reg_model.channel_enable.poke(status, 32'h0000_000F);</code></pre>
+
+<p>For backdoor access to work, you must specify the <strong>HDL path</strong> when configuring
+registers:</p>
+
+<pre><code>channel_enable.configure(this, null, "tb_top.dut.ch_enable");
+//                                    ^^^^^^^^^^^^^^^^^^^^
+//                                    Hierarchical path to the RTL signal</code></pre>
+
+<p>Or add paths after creation:</p>
+
+<pre><code>channel_enable.add_hdl_path_slice("ch_enable", 0, 4);  // field-level path</code></pre>
+
+<h2>11.9 Mirror, Desired, Actual: The Three-Value Model</h2>
+
+<p>The RAL maintains three values for every register:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 520 230" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Outer container -->
+    <rect x="10" y="5" width="500" height="220" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="260" y="28" fill="#0969da" text-anchor="middle" font-weight="700" font-size="14">RAL Register Object</text>
+    <!-- Mirror -->
+    <rect x="30" y="42" width="180" height="52" rx="6" fill="rgba(56,193,114,0.1)" stroke="#3ac16e" stroke-width="1.5"/>
+    <text x="120" y="62" fill="#3ac16e" text-anchor="middle" font-weight="700">MIRROR value</text>
+    <text x="120" y="80" fill="#656d76" text-anchor="middle" font-size="10">(updated by predictor)</text>
+    <text x="230" y="58" fill="#1f2328" font-size="11">What the RAL believes the DUT has.</text>
+    <text x="230" y="74" fill="#1f2328" font-size="11">Updated by predictor after each</text>
+    <text x="230" y="88" fill="#1f2328" font-size="11">observed transaction.</text>
+    <!-- Desired -->
+    <rect x="30" y="104" width="180" height="52" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="120" y="124" fill="#0969da" text-anchor="middle" font-weight="700">DESIRED value</text>
+    <text x="120" y="142" fill="#656d76" text-anchor="middle" font-size="10">(set by user via set())</text>
+    <text x="230" y="120" fill="#1f2328" font-size="11">What the test wants to write next.</text>
+    <text x="230" y="136" fill="#1f2328" font-size="11">Set via reg.set() or field.set().</text>
+    <text x="230" y="152" fill="#1f2328" font-size="11">Not yet committed to hardware.</text>
+    <!-- Actual -->
+    <rect x="30" y="166" width="180" height="52" rx="6" fill="rgba(240,136,62,0.1)" stroke="#f0883e" stroke-width="1.5"/>
+    <text x="120" y="186" fill="#f0883e" text-anchor="middle" font-weight="700">ACTUAL value</text>
+    <text x="120" y="204" fill="#656d76" text-anchor="middle" font-size="10">(in the DUT)</text>
+    <text x="230" y="182" fill="#1f2328" font-size="11">What the DUT really has right now.</text>
+    <text x="230" y="198" fill="#1f2328" font-size="11">Only known after a read/peek.</text>
+  </svg>
+  <div class="diagram-caption">The three-value model: mirror, desired, and actual</div>
+</div>
+
+<h3>Operations and How They Affect the Three Values</h3>
+
+<table>
+  <thead>
+    <tr><th>Operation</th><th>Desired</th><th>Mirror</th><th>DUT Actual</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>set(val)</code></td><td>Updated to <code>val</code></td><td>Unchanged</td><td>Unchanged</td></tr>
+    <tr><td><code>get()</code></td><td>Returns desired</td><td>N/A</td><td>N/A</td></tr>
+    <tr><td><code>write(val)</code></td><td>Set to <code>val</code></td><td>Updated via prediction</td><td>Updated via bus</td></tr>
+    <tr><td><code>read()</code></td><td>Unchanged</td><td>Updated from bus</td><td>Read from bus</td></tr>
+    <tr><td><code>update()</code></td><td>Unchanged</td><td>Updated via prediction</td><td>Written only if desired != mirror</td></tr>
+    <tr><td><code>mirror()</code></td><td>Unchanged</td><td>Updated from bus</td><td>Read and compared to mirror</td></tr>
+    <tr><td><code>predict(val)</code></td><td>Unchanged</td><td>Forced to <code>val</code></td><td>Unchanged</td></tr>
+    <tr><td><code>reset()</code></td><td>Reset value</td><td>Reset value</td><td>Unchanged (DUT not touched)</td></tr>
+  </tbody>
+</table>
+
+<h3>The <code>update()</code> Optimization</h3>
+
+<p><code>update()</code> is a smart write: it only generates a bus transaction if the desired
+value differs from the mirror value. This is useful for batch configuration:</p>
+
+<pre><code>// Set desired values for multiple registers (no bus traffic yet)
+reg_model.channel_enable.ch_en.set(4'hF);
+reg_model.routing_mode.mode.set(2'h1);
+reg_model.global_config.loopback_en.set(1);
+
+// Now commit all changes in one burst -- only modified registers are written
+reg_model.update(status, UVM_FRONTDOOR);</code></pre>
+
+<h2>11.10 Built-In Test Sequences</h2>
+
+<p>One of the RAL's most powerful features is a set of pre-built register test
+sequences. You get thorough register testing for free:</p>
+
+<h3><code>uvm_reg_hw_reset_seq</code> &mdash; Reset Test</h3>
+
+<p>Reads every register after reset and verifies the value matches the model's
+reset value.</p>
+
+<pre><code>class reg_reset_test extends base_test;
+    task run_phase(uvm_phase phase);
+        uvm_reg_hw_reset_seq reset_seq;
+        phase.raise_objection(this);
+
+        reset_seq = uvm_reg_hw_reset_seq::type_id::create("reset_seq");
+        reset_seq.model = reg_model;
+        reset_seq.start(null);  // Uses the RAL's default map sequencer
+
+        phase.drop_objection(this);
+    endtask
+endclass</code></pre>
+
+<h3><code>uvm_reg_bit_bash_seq</code> &mdash; Bit Bash Test</h3>
+
+<p>For every RW field, writes alternating 1s and 0s to verify each bit is
+independently writable and readable. Skips RO, W1C, and other non-writable fields.</p>
+
+<pre><code>uvm_reg_bit_bash_seq bit_bash;
+bit_bash = uvm_reg_bit_bash_seq::type_id::create("bit_bash");
+bit_bash.model = reg_model;
+bit_bash.start(null);</code></pre>
+
+<h3><code>uvm_reg_access_seq</code> &mdash; Access Test</h3>
+
+<p>Performs frontdoor writes followed by backdoor reads (and vice versa) to verify
+that both paths reach the same physical register.</p>
+
+<pre><code>uvm_reg_access_seq access_seq;
+access_seq = uvm_reg_access_seq::type_id::create("access_seq");
+access_seq.model = reg_model;
+access_seq.start(null);</code></pre>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall: Built-In Sequences and Volatile Fields</div>
+  <div class="pitfall-content">
+    <p>The bit-bash and access sequences assume non-volatile fields maintain their value
+    between write and read. If your DUT has a hardware counter that increments between
+    the write and readback, the test will fail. Mark such fields as <code>volatile</code> in the
+    model and the built-in sequences will skip them.</p>
+  </div>
+</div>
+
+<h2>11.11 RAL Data Flow: Complete Picture</h2>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 520" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow11c" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- Test -->
+    <rect x="180" y="5" width="180" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="270" y="25" fill="#1f2328" text-anchor="middle" font-weight="600">TEST / SEQUENCE</text>
+    <line x1="270" y1="35" x2="270" y2="55" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11c)"/>
+    <text x="270" y="50" fill="#656d76" text-anchor="end" font-size="10" dx="-14">reg.write(status, data)</text>
+    <!-- Reg Block -->
+    <rect x="60" y="60" width="420" height="90" rx="6" fill="rgba(88,166,255,0.06)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="270" y="78" fill="#0969da" text-anchor="middle" font-weight="700" font-size="11">uvm_reg_block</text>
+    <rect x="80" y="86" width="160" height="50" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="160" y="104" fill="#1f2328" text-anchor="middle" font-size="10" font-weight="600">uvm_reg "channel_enable"</text>
+    <text x="160" y="118" fill="#656d76" text-anchor="middle" font-size="9">desired=0xF  mirror=0x0</text>
+    <rect x="280" y="86" width="180" height="50" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="370" y="104" fill="#1f2328" text-anchor="middle" font-size="10" font-weight="600">uvm_reg_map "apb_map"</text>
+    <text x="370" y="118" fill="#656d76" text-anchor="middle" font-size="9">offset=0x00  bus_width=4B</text>
+    <line x1="240" y1="111" x2="276" y2="111" stroke="#0969da" stroke-width="1" marker-end="url(#arrow11c)"/>
+    <!-- bus_op -->
+    <line x1="270" y1="150" x2="270" y2="175" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11c)"/>
+    <text x="270" y="168" fill="#656d76" text-anchor="middle" font-size="9">uvm_reg_bus_op {addr=0x00, data=0xF}</text>
+    <!-- Adapter -->
+    <rect x="170" y="180" width="200" height="36" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="270" y="203" fill="#1f2328" text-anchor="middle" font-weight="600">apb_reg_adapter reg2bus()</text>
+    <line x1="270" y1="216" x2="270" y2="240" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11c)"/>
+    <text x="270" y="236" fill="#656d76" text-anchor="middle" font-size="9">apb_seq_item {addr=0x00, write=1}</text>
+    <!-- Sequencer -->
+    <rect x="190" y="244" width="160" height="30" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="270" y="264" fill="#1f2328" text-anchor="middle">APB Sequencer</text>
+    <line x1="270" y1="274" x2="270" y2="294" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11c)"/>
+    <!-- Driver -->
+    <rect x="190" y="298" width="160" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="270" y="318" fill="#1f2328" text-anchor="middle">APB Driver</text>
+    <line x1="350" y1="313" x2="420" y2="313" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11c)"/>
+    <rect x="424" y="298" width="110" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="2"/>
+    <text x="479" y="318" fill="#0969da" text-anchor="middle" font-weight="700">DUT</text>
+    <!-- Monitor -->
+    <line x1="270" y1="328" x2="270" y2="355" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11c)"/>
+    <text x="270" y="350" fill="#656d76" text-anchor="middle" font-size="9">APB Monitor observes</text>
+    <!-- Predictor -->
+    <rect x="170" y="360" width="200" height="36" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="270" y="383" fill="#1f2328" text-anchor="middle" font-weight="600">uvm_reg_predictor bus2reg()</text>
+    <line x1="270" y1="396" x2="270" y2="420" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow11c)"/>
+    <!-- Mirror update -->
+    <rect x="150" y="424" width="240" height="36" rx="6" fill="rgba(56,193,114,0.1)" stroke="#3ac16e" stroke-width="1.5"/>
+    <text x="270" y="440" fill="#3ac16e" text-anchor="middle" font-weight="600">Updates mirror: 0x0 -> 0xF</text>
+    <text x="270" y="454" fill="#656d76" text-anchor="middle" font-size="10">Mirror now matches DUT</text>
+  </svg>
+  <div class="diagram-caption">Complete RAL data flow from test to DUT and back</div>
+</div>
+
+<h2>11.12 Integration: Connecting RAL to the Packet Router Environment</h2>
+
+<p>Here is how all the pieces come together in the environment
+(<code>tb/env/pkt_router_env.sv</code>):</p>
+
+<pre><code>class pkt_router_env extends uvm_env;
+    // Components
+    pkt_router_reg_block         reg_model;
+    apb_reg_adapter              reg_adapter;
+    uvm_reg_predictor #(apb_seq_item) reg_predictor;
+    apb_agent                    m_apb_agent;
+    // ... other components ...
+
+    virtual function void build_phase(uvm_phase phase);
+        super.build_phase(phase);
+
+        // Create the register model
+        reg_model = pkt_router_reg_block::type_id::create("reg_model");
+        reg_model.build();       // &lt;-- NOT build_phase! Regular method call.
+
+        // Create the adapter
+        reg_adapter = apb_reg_adapter::type_id::create("reg_adapter");
+
+        // Create the predictor
+        reg_predictor = uvm_reg_predictor#(apb_seq_item)::type_id::create(
+            "reg_predictor", this);
+
+        // Create agents...
+        m_apb_agent = apb_agent::type_id::create("apb_agent", this);
+    endfunction
+
+    virtual function void connect_phase(uvm_phase phase);
+        super.connect_phase(phase);
+
+        // Connect RAL map to the APB sequencer and adapter
+        reg_model.apb_map.set_sequencer(m_apb_agent.seqr, reg_adapter);
+
+        // Connect predictor
+        reg_predictor.map     = reg_model.apb_map;
+        reg_predictor.adapter = reg_adapter;
+        m_apb_agent.mon.ap.connect(reg_predictor.bus_in);
+    endfunction
+endclass</code></pre>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall: <code>reg_model.build()</code> vs. <code>build_phase()</code></div>
+  <div class="pitfall-content">
+    <p>The register block's <code>build()</code> is a <strong>regular function</strong>, not a UVM phase. You
+    must call it explicitly. If you rely on UVM calling <code>build_phase()</code>, nothing
+    will happen &mdash; the registers will not be created and you will get null-handle
+    errors everywhere.</p>
+  </div>
+</div>
+
+<h2>11.13 Exercise 1: Add a New Register to the Model</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Add a FIFO Depth Register</div>
+  <div class="exercise-content">
+    <p><strong>Goal:</strong> Add a <code>pkt_router_fifo_depth_reg</code> that reports the FIFO depth per
+    channel (read-only, 8 bits, at offset <code>0x40</code>).</p>
+
+    <p><strong>Steps:</strong></p>
+    <ol>
+      <li>Create a new class <code>pkt_router_fifo_depth_reg extends uvm_reg</code>.</li>
+      <li>Add a single <code>uvm_reg_field</code> called <code>depth</code> (8 bits, RO, reset value = 8).</li>
+      <li>Add a <code>reserved</code> field for bits [31:8].</li>
+      <li>In <code>pkt_router_reg_block</code>, add an instance and wire it into <code>apb_map</code> at offset <code>'h40</code>.</li>
+      <li>Do not forget to call <code>configure()</code> and <code>build()</code> on the new register.</li>
+    </ol>
+
+    <p><strong>Starter code:</strong></p>
+
+    <pre><code>class pkt_router_fifo_depth_reg extends uvm_reg;
+    `uvm_object_utils(pkt_router_fifo_depth_reg)
+
+    rand uvm_reg_field depth;
+    rand uvm_reg_field reserved;
+
+    function new(string name = "pkt_router_fifo_depth_reg");
+        super.new(name, 32, UVM_NO_COVERAGE);
+    endfunction
+
+    virtual function void build();
+        depth = uvm_reg_field::type_id::create("depth");
+        reserved = uvm_reg_field::type_id::create("reserved");
+
+        // TODO: Configure the fields
+        // depth:    8 bits, LSB=0, RO, volatile=1, reset=8
+        // reserved: 24 bits, LSB=8, RO, volatile=0, reset=0
+    endfunction
+endclass</code></pre>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>virtual function void build();
+    depth = uvm_reg_field::type_id::create("depth");
+    reserved = uvm_reg_field::type_id::create("reserved");
+
+    depth.configure(this, 8, 0, "RO", 1, 8'h08, 1, 0, 0);
+    reserved.configure(this, 24, 8, "RO", 0, 24'h0, 1, 0, 0);
+endfunction</code></pre>
+
+        <p>In the register block <code>build()</code>:</p>
+
+<pre><code>rand pkt_router_fifo_depth_reg fifo_depth;
+
+// Inside build():
+fifo_depth = pkt_router_fifo_depth_reg::type_id::create("fifo_depth");
+fifo_depth.configure(this, null, "");
+fifo_depth.build();
+
+apb_map.add_reg(fifo_depth, 'h40, "RO");</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>11.14 Exercise 2: Write a Test Using RAL Mirror/Check</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Mirror Check Test</div>
+  <div class="exercise-content">
+    <p><strong>Goal:</strong> Write a test sequence that:</p>
+    <ol>
+      <li>Writes known values to <code>channel_enable</code> and all <code>channel_priority</code> registers.</li>
+      <li>Calls <code>mirror()</code> on each register with <code>UVM_CHECK</code> to verify the DUT matches.</li>
+      <li>Deliberately writes a wrong value via backdoor and verifies <code>mirror()</code> catches the mismatch.</li>
+    </ol>
+
+    <p><strong>Starter code:</strong></p>
+
+<pre><code>class ral_mirror_test_seq extends uvm_reg_sequence;
+    `uvm_object_utils(ral_mirror_test_seq)
+
+    pkt_router_reg_block reg_model;
+
+    function new(string name = "ral_mirror_test_seq");
+        super.new(name);
+    endfunction
+
+    virtual task body();
+        uvm_status_e status;
+        uvm_reg_data_t rdata;
+
+        // Step 1: Write channel_enable = 0xF (all channels on)
+        reg_model.channel_enable.write(status, 32'h0000_000F);
+
+        // Step 2: Mirror with check -- should PASS
+        reg_model.channel_enable.mirror(status, UVM_CHECK);
+
+        // TODO: Write channel_priority[0] = 5, then mirror it
+        // TODO: Backdoor poke a wrong value and show mirror catches it
+    endtask
+endclass</code></pre>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>virtual task body();
+    uvm_status_e status;
+    uvm_reg_data_t rdata;
+
+    // Write and verify channel_enable
+    reg_model.channel_enable.write(status, 32'h0000_000F);
+    reg_model.channel_enable.mirror(status, UVM_CHECK);
+    `uvm_info("RAL_TEST", "channel_enable mirror check PASSED", UVM_MEDIUM)
+
+    // Write and verify channel_priority[0]
+    reg_model.channel_priority[0].write(status, 32'h0000_0005);
+    reg_model.channel_priority[0].mirror(status, UVM_CHECK);
+    `uvm_info("RAL_TEST", "channel_priority[0] mirror check PASSED", UVM_MEDIUM)
+
+    // Now deliberately corrupt the DUT value via backdoor
+    // The mirror still thinks the value is 5, but DUT now has 7
+    reg_model.channel_priority[0].poke(status, 32'h0000_0007);
+
+    // This mirror check should FAIL -- demonstrating mismatch detection
+    `uvm_info("RAL_TEST",
+        "Expecting a mirror MISMATCH below (this is intentional):", UVM_MEDIUM)
+    reg_model.channel_priority[0].mirror(status, UVM_CHECK);
+endtask</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>11.15 Exercise 3: Use a Built-In Register Test Sequence</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Run the Reset Verification Sequence</div>
+  <div class="exercise-content">
+    <p><strong>Goal:</strong> Run <code>uvm_reg_hw_reset_seq</code> against the packet router to verify all
+    registers read back their reset values after reset.</p>
+
+<pre><code>class reg_reset_verify_test extends base_test;
+    `uvm_component_utils(reg_reset_verify_test)
+
+    function new(string name, uvm_component parent);
+        super.new(name, parent);
+    endfunction
+
+    virtual task run_phase(uvm_phase phase);
+        uvm_reg_hw_reset_seq reset_seq;
+        phase.raise_objection(this);
+
+        // TODO: Create the reset sequence, assign the model, and start it
+        // Hint: reset_seq.model = env.reg_model;
+
+        phase.drop_objection(this);
+    endtask
+endclass</code></pre>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>virtual task run_phase(uvm_phase phase);
+    uvm_reg_hw_reset_seq reset_seq;
+    phase.raise_objection(this);
+
+    reset_seq = uvm_reg_hw_reset_seq::type_id::create("reset_seq");
+    reset_seq.model = env.reg_model;
+    reset_seq.start(env.m_apb_agent.seqr);
+
+    phase.drop_objection(this);
+endtask</code></pre>
+        <p>This single sequence reads every register in the model and compares the value
+        against the reset value defined in the model. Any mismatch is reported as a
+        UVM_ERROR. You get comprehensive reset testing without writing a single checker.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>11.16 Debugging Scenario 1: &ldquo;RAL Model Doesn't Match DUT Register Values&rdquo;</h2>
+
+<p>You run a test and see errors like:</p>
+
+<pre><code>UVM_ERROR: Register "channel_priority[2]" mirror check failed:
+  Expected: 0x00000003  Actual: 0x00000005</code></pre>
+
+<p><strong>Systematic debug checklist:</strong></p>
+
+<ol>
+  <li><strong>Is the predictor connected?</strong> Check that <code>reg_predictor.bus_in</code> is wired to
+    the monitor's analysis port. If not, the mirror stays at the reset value.</li>
+  <li><strong>Is auto-predict enabled when it should not be?</strong> If you have both
+    auto-predict and an explicit predictor, the mirror gets updated twice
+    (double-counting). Use one or the other, never both.</li>
+  <li><strong>Is the adapter correct?</strong> Check <code>reg2bus()</code> and <code>bus2reg()</code>: are address and
+    data mappings correct? A common bug is swapping <code>rw.addr</code> and <code>rw.data</code>.</li>
+  <li><strong>Is the address map correct?</strong> Verify that the offset in <code>add_reg()</code> matches
+    the RTL register map. Off-by-one errors in offsets are extremely common,
+    especially with per-channel register banks.</li>
+  <li><strong>Is the access policy correct?</strong> If the model says RW but the RTL implements
+    RO, writes will update the mirror but not the DUT, causing a mismatch on readback.</li>
+  <li><strong>Is there a volatile field that changed between write and read?</strong> Hardware
+    counters, status bits set by FSMs, and interrupt flags can change between
+    transactions. Mark these fields as volatile.</li>
+  <li><strong>Check the timing.</strong> If a sequence writes a register and immediately reads it
+    back, the DUT might need a cycle to update. Ensure your driver completes the
+    write transaction before starting the read.</li>
+</ol>
+
+<h2>11.17 Debugging Scenario 2: &ldquo;Backdoor Access Path Not Found&rdquo;</h2>
+
+<p>You try <code>reg.poke()</code> or <code>reg.peek()</code> and get:</p>
+
+<pre><code>UVM_ERROR: No HDL path found for register "channel_enable"</code></pre>
+
+<p><strong>Troubleshooting steps:</strong></p>
+
+<ol>
+  <li><strong>Did you specify an HDL path?</strong> In <code>configure()</code>, the third argument is the
+    HDL path. If you passed <code>""</code>, no backdoor path is set.
+<pre><code>// WRONG -- empty path
+channel_enable.configure(this, null, "");
+
+// RIGHT -- specify the RTL hierarchy
+channel_enable.configure(this, null, "tb_top.dut.ch_enable");</code></pre></li>
+  <li><strong>Does the HDL path actually exist?</strong> Copy the path into a <code>$display</code> or
+    <code>$readmemh</code> call and check for typos. The path must match the elaborated
+    hierarchy exactly, including generate-block names.</li>
+  <li><strong>Are you using <code>add_hdl_path_slice()</code>?</strong> For field-level backdoor access,
+    each field needs its own slice:
+<pre><code>channel_enable.add_hdl_path_slice("ch_enable[3:0]", 0, 4);</code></pre></li>
+  <li><strong>Is the path parameterized?</strong> If the DUT uses generate blocks like
+    <code>gen_ch[0].ch_enable</code>, you need to include the generate instance name.</li>
+</ol>
+
+<h2>11.18 Common Misunderstandings</h2>
+
+<h3>1. &ldquo;Mirror is the same as read&rdquo;</h3>
+
+<p><strong>No.</strong> <code>mirror()</code> reads the DUT and optionally compares. <code>read()</code> reads the DUT
+and returns the value but does not compare against expectations. Use <code>mirror()</code>
+when you want checking; use <code>read()</code> when you just need the value.</p>
+
+<h3>2. &ldquo;Prediction happens instantly after write()&rdquo;</h3>
+
+<p>With <strong>auto-predict</strong>, yes. With <strong>explicit prediction</strong>, the mirror is updated
+only after the monitor observes the transaction and the predictor processes it.
+This means there is a timing gap: if you call <code>get()</code> immediately after <code>write()</code>,
+the mirror might not yet be updated.</p>
+
+<h3>3. &ldquo;Map addressing is byte-based by default&rdquo;</h3>
+
+<p>The <code>n_bytes</code> parameter in <code>create_map()</code> defines the bus width, not the address
+increment. Addresses in <code>add_reg()</code> are <strong>byte addresses</strong>. For a 32-bit bus
+(<code>n_bytes=4</code>), consecutive registers are at offsets 0x00, 0x04, 0x08, etc.</p>
+
+<p>A common bug is using word offsets (0, 1, 2...) instead of byte offsets
+(0x00, 0x04, 0x08...). The RAL will silently write to wrong addresses.</p>
+
+<h3>4. &ldquo;RW at the register level means all fields are RW&rdquo;</h3>
+
+<p>No. The access string in <code>add_reg()</code> describes the <strong>bus access rights</strong>. Each
+field has its own access policy. A register with both RW and RO fields is added
+as <code>"RW"</code> (because the bus can write to it), but the RO fields will not be
+affected by writes.</p>
+
+<h2>11.19 Checkpoint Quiz</h2>
+
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> What are the four levels of the RAL hierarchy, from smallest to largest?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>uvm_reg_field</code> &lt; <code>uvm_reg</code> &lt; <code>uvm_reg_block</code> &lt; (contains) <code>uvm_reg_map</code></p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> What happens when you write a value of <code>0x05</code> to a W1C field that currently holds <code>0x07</code>?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Result = <code>0x07 &amp; ~0x05 = 0x07 &amp; 0xFA = 0x02</code>. Bits 0 and 2 are cleared
+        because they were 1 in both the current value and the written value. Bit 1
+        remains set because it was not written as 1.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> Name two advantages of explicit prediction over auto-prediction.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>(1) Explicit prediction catches transactions from all sources, not just
+        RAL-initiated ones. (2) It keeps the mirror accurate even when other bus masters
+        or raw sequences access registers.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> You call <code>reg.set(0xFF)</code> followed by <code>reg.update(status)</code>. If the mirror already shows <code>0xFF</code>, how many bus transactions are generated?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Zero. <code>update()</code> only writes registers whose desired value differs from
+        the mirror. Since both are <code>0xFF</code>, no bus transaction is needed.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> Your built-in <code>uvm_reg_bit_bash_seq</code> is failing on the <code>error_count</code> register. What is the most likely cause?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>error_count</code> fields are <code>RO</code>. The bit-bash sequence tries to write and
+        read back, but writes to RO fields are ignored by the DUT. Either mark the field
+        correctly in the model (the built-in sequence will skip RO fields) or check that
+        your model matches the RTL access policy.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q6.</strong> You added a new register at offset <code>0x44</code> but <code>reg.read()</code> returns data from a different register. What should you check first?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Check that the offset in <code>add_reg()</code> is a <strong>byte address</strong> (0x44), not a
+        word offset (0x11). Also verify that the offset does not collide with another
+        register's address range.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q7.</strong> What is the difference between <code>poke()</code> and <code>write(status, data, UVM_BACKDOOR)</code>?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>poke()</code> writes via the simulator's hierarchical path (zero simulation
+        time, no bus transaction, no prediction). <code>write(status, data, UVM_BACKDOOR)</code>
+        also uses the hierarchical path but updates the mirror via prediction. Use
+        <code>poke()</code> for raw DUT manipulation; use <code>write(UVM_BACKDOOR)</code> when you want the
+        mirror to stay in sync.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q8.</strong> Why should you call <code>lock_model()</code> at the end of a register block's <code>build()</code> method?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>lock_model()</code> finalizes internal lookup tables that map addresses to
+        registers. Without it, register lookups will fail and the predictor cannot
+        resolve bus addresses to register objects.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>11.20 What's Next</h2>
+
+<p>In the next lesson, we will explore <strong>callbacks, objections, and phases</strong> &mdash; the
+advanced mechanics that control how a UVM simulation starts, runs, and ends. You
+will learn how to extend component behavior without modifying source code, and
+how to avoid the dreaded &ldquo;simulation ends immediately&rdquo; or &ldquo;simulation hangs
+forever&rdquo; problems.</p>
+
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-10" onclick="UVMTutorial.navigateToLesson(10);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn" href="#lesson-12" onclick="UVMTutorial.navigateToLesson(12);return false">Next &rarr;</a>
+</div>

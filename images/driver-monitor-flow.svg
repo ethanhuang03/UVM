@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 750 200" width="750" height="200">
+  <style>
+    text { font-family: Inter, system-ui, sans-serif; fill: #1f2328; }
+    .box-label { font-size: 12px; font-weight: 600; }
+    .level { font-size: 10px; font-weight: 600; }
+    .small { font-size: 9px; opacity: 0.6; }
+  </style>
+  <defs>
+    <marker id="df-arr" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#0969da"/></marker>
+    <marker id="df-arr-g" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#1a7f37"/></marker>
+    <marker id="df-arr-o" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#9a6700"/></marker>
+  </defs>
+
+  <!-- Level backgrounds -->
+  <rect x="10" y="25" width="730" height="55" rx="0" fill="#0969da" fill-opacity="0.04"/>
+  <rect x="10" y="80" width="730" height="55" rx="0" fill="#9a6700" fill-opacity="0.04"/>
+
+  <!-- Level labels -->
+  <text x="20" y="18" class="level" fill="#0969da">Transaction Level</text>
+  <text x="20" y="148" class="level" fill="#9a6700">Signal Level</text>
+
+  <!-- Dashed separator -->
+  <line x1="10" y1="80" x2="740" y2="80" stroke="#d0d7de" stroke-width="1" stroke-dasharray="4,3"/>
+
+  <!-- Sequencer -->
+  <rect x="30" y="35" width="110" height="36" rx="6" fill="#f8f9fa" stroke="#8250df" stroke-width="1.5"/>
+  <text x="85" y="58" class="box-label" text-anchor="middle" fill="#8250df">Sequencer</text>
+
+  <!-- Arrow: Sequencer → Driver -->
+  <line x1="140" y1="53" x2="175" y2="53" stroke="#0969da" stroke-width="1.5" marker-end="url(#df-arr)"/>
+  <text x="158" y="47" class="small" text-anchor="middle">txn</text>
+
+  <!-- Driver -->
+  <rect x="180" y="35" width="100" height="36" rx="6" fill="#f8f9fa" stroke="#9a6700" stroke-width="1.5"/>
+  <text x="230" y="58" class="box-label" text-anchor="middle" fill="#9a6700">Driver</text>
+
+  <!-- Arrow: Driver down to signal level -->
+  <line x1="230" y1="71" x2="230" y2="89" stroke="#9a6700" stroke-width="1.5" marker-end="url(#df-arr-o)"/>
+
+  <!-- DUT -->
+  <rect x="300" y="85" width="140" height="42" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="2"/>
+  <text x="370" y="107" class="box-label" text-anchor="middle" font-size="14">DUT</text>
+  <text x="370" y="121" class="small" text-anchor="middle">RTL Design</text>
+
+  <!-- Arrow: Driver → DUT -->
+  <line x1="280" y1="98" x2="300" y2="106" stroke="#9a6700" stroke-width="1.5" marker-end="url(#df-arr-o)"/>
+  <text x="290" y="95" class="small" text-anchor="middle">pins</text>
+
+  <!-- Arrow: DUT → Monitor -->
+  <line x1="440" y1="106" x2="470" y2="98" stroke="#1a7f37" stroke-width="1.5" marker-end="url(#df-arr-g)"/>
+  <text x="460" y="95" class="small" text-anchor="middle">pins</text>
+
+  <!-- Monitor -->
+  <rect x="475" y="35" width="100" height="36" rx="6" fill="#f8f9fa" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="525" y="58" class="box-label" text-anchor="middle" fill="#1a7f37">Monitor</text>
+
+  <!-- Arrow: Monitor up from signal level -->
+  <line x1="525" y1="89" x2="525" y2="71" stroke="#1a7f37" stroke-width="1.5" marker-end="url(#df-arr-g)"/>
+
+  <!-- Arrow: Monitor → Scoreboard -->
+  <line x1="575" y1="53" x2="615" y2="53" stroke="#0969da" stroke-width="1.5" marker-end="url(#df-arr)"/>
+  <text x="595" y="47" class="small" text-anchor="middle">txn</text>
+
+  <!-- Scoreboard -->
+  <rect x="620" y="35" width="110" height="36" rx="6" fill="#f8f9fa" stroke="#9a6700" stroke-width="1.5"/>
+  <text x="675" y="58" class="box-label" text-anchor="middle" fill="#9a6700">Scoreboard</text>
+
+  <!-- Legend -->
+  <line x1="300" y1="165" x2="340" y2="165" stroke="#0969da" stroke-width="1.5"/>
+  <text x="345" y="168" class="small" fill="#0969da" opacity="1">Transaction flow</text>
+  <line x1="460" y1="165" x2="500" y2="165" stroke="#9a6700" stroke-width="1.5"/>
+  <text x="505" y="168" class="small" fill="#9a6700" opacity="1">Signal flow</text>
+
+  <!-- Abstraction arrow -->
+  <text x="715" y="48" class="small" fill="#0969da" opacity="0.8">High</text>
+  <line x1="730" y1="53" x2="730" y2="120" stroke="#d0d7de" stroke-width="1" opacity="0.3"/>
+  <text x="715" y="130" class="small" fill="#9a6700" opacity="0.8">Low</text>
+</svg>

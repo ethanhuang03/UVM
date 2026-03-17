@@ -1,0 +1,1172 @@
+<!-- Lesson 14 content -->
+<h1>Lesson 14: Advanced UVM &mdash; Scaling, Performance, and Real-World Patterns</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 60-90 minutes</span>
+  <span><strong>Prerequisites:</strong> Lessons 0-13 (Full UVM foundation)</span>
+</div>
+
+<p>You have a working UVM testbench for the packet router. It builds, runs, checks
+results, and collects coverage. Congratulations &mdash; you are past the hardest part.</p>
+
+<p>Now comes the question every verification engineer faces on a real project:
+<strong>how do I make this scale?</strong> How do you verify a DUT with 16 channels without
+writing 16 copies of everything? How do you run thousands of tests efficiently?
+How do you compose complex stimulus scenarios from simple building blocks?</p>
+
+<p>This lesson covers the patterns and techniques that separate tutorial-level
+testbenches from production-quality verification environments.</p>
+
+<h2>14.1 Constrained-Random Verification Strategies</h2>
+
+<h3>Why Constrained-Random?</h3>
+
+<p>Directed tests verify what you <strong>think</strong> can go wrong. Constrained-random tests
+find what you <strong>did not think of</strong>. The combination is powerful:</p>
+
+<ul>
+  <li>Constraints define the <strong>legal</strong> stimulus space.</li>
+  <li>Randomization explores that space automatically.</li>
+  <li>Coverage measures how much has been explored.</li>
+  <li>Directed tests fill specific coverage holes.</li>
+</ul>
+
+<h3>Effective Constraint Design</h3>
+
+<p>The packet router's <code>pkt_seq_item</code> (<code>tb/agents/pkt_agent/pkt_seq_item.sv</code>)
+demonstrates several important constraint techniques:</p>
+
+<pre><code>// 1. Range constraints -- keep values within legal bounds
+constraint c_addr_range {
+    src_addr inside {[0:15]};
+    dst_addr inside {[0:15]};
+}
+
+// 2. Relationship constraints -- maintain protocol invariants
+constraint c_no_loopback {
+    src_addr != dst_addr;
+}
+
+// 3. Distribution constraints -- bias toward interesting values
+constraint c_payload_size {
+    payload.size() dist {
+        [1:16]    :/ 40,   // Small packets  -- 40%
+        [17:64]   :/ 35,   // Medium packets -- 35%
+        [65:128]  :/ 15,   // Large packets  -- 15%
+        [129:256] :/ 10    // Jumbo packets  -- 10%
+    };
+}
+
+// 4. Derived constraints -- maintain consistency
+constraint c_packet_length {
+    packet_length == payload.size() + 3;
+}</code></pre>
+
+<h3>Constraint Layering</h3>
+
+<p>Different tests need different distributions. Use constraint modes to swap
+behaviors without subclassing:</p>
+
+<pre><code>class pkt_seq_item extends uvm_sequence_item;
+    // Base constraints (always active)
+    constraint c_addr_range { ... }
+
+    // Optional constraint: small packets only
+    constraint c_small_only {
+        payload.size() inside {[1:16]};
+    }
+
+    // Optional constraint: stress the maximum size
+    constraint c_max_size {
+        payload.size() == 256;
+    }
+
+    function new(string name = "pkt_seq_item");
+        super.new(name);
+        // Disable optional constraints by default
+        c_small_only.constraint_mode(0);
+        c_max_size.constraint_mode(0);
+    endfunction
+endclass
+
+// In a test:
+class small_packet_test extends base_test;
+    virtual task run_phase(uvm_phase phase);
+        pkt_seq_item pkt = pkt_seq_item::type_id::create("pkt");
+        pkt.c_small_only.constraint_mode(1);  // Enable small-only constraint
+        assert(pkt.randomize());
+        // All packets will now be 1-16 bytes
+    endtask
+endclass</code></pre>
+
+<h3>Coverage-Driven Constraint Adjustment</h3>
+
+<p>The most sophisticated approach adapts constraints based on coverage gaps:</p>
+
+<pre><code>class adaptive_sequence extends uvm_sequence #(pkt_seq_item);
+    pkt_coverage cov_handle;  // Reference to coverage collector
+
+    virtual task body();
+        repeat (1000) begin
+            pkt_seq_item pkt;
+            `uvm_create(pkt)
+
+            // Check if we need more high-priority packets
+            if (cov_handle.cp_priority.get_coverage() &lt; 90.0) begin
+                pkt.c_priority_dist.constraint_mode(0);
+                pkt.priority_level.rand_mode(1);
+                // Force high priority to fill coverage gap
+                assert(pkt.randomize() with {
+                    priority_level inside {2, 3};
+                });
+            end else begin
+                assert(pkt.randomize());
+            end
+
+            `uvm_send(pkt)
+        end
+    endtask
+endclass</code></pre>
+
+<h2>14.2 Sequence Layering and Composition Patterns</h2>
+
+<h3>The Problem with Monolithic Sequences</h3>
+
+<p>A single sequence that configures registers, sends packets, checks status, and
+handles errors quickly becomes unmanageable. The solution is <strong>composition</strong>:
+build complex scenarios from simple, reusable building blocks.</p>
+
+<h3>Pattern 1: Sequential Composition</h3>
+
+<pre><code>class full_test_vseq extends uvm_sequence;
+    `uvm_object_utils(full_test_vseq)
+    `uvm_declare_p_sequencer(pkt_router_virtual_seqr)
+
+    virtual task body();
+        // Step 1: Configure the DUT
+        configure_dut_seq cfg_seq;
+        cfg_seq = configure_dut_seq::type_id::create("cfg_seq");
+        cfg_seq.start(p_sequencer.apb_seqr);
+
+        // Step 2: Send traffic
+        pkt_flood_seq traffic;
+        traffic = pkt_flood_seq::type_id::create("traffic");
+        traffic.num_packets = 100;
+        traffic.start(p_sequencer.pkt_seqr[0]);
+
+        // Step 3: Check status
+        read_status_seq status_seq;
+        status_seq = read_status_seq::type_id::create("status_seq");
+        status_seq.start(p_sequencer.apb_seqr);
+    endtask
+endclass</code></pre>
+
+<h3>Pattern 2: Parallel Composition (Fork-Join)</h3>
+
+<pre><code>class multi_channel_vseq extends uvm_sequence;
+    `uvm_declare_p_sequencer(pkt_router_virtual_seqr)
+
+    virtual task body();
+        // Configure all channels first
+        configure_all_channels();
+
+        // Then send traffic on all channels simultaneously
+        fork
+            begin
+                pkt_flood_seq seq0;
+                seq0 = pkt_flood_seq::type_id::create("seq0");
+                seq0.num_packets = 50;
+                seq0.start(p_sequencer.pkt_seqr[0]);
+            end
+            begin
+                pkt_flood_seq seq1;
+                seq1 = pkt_flood_seq::type_id::create("seq1");
+                seq1.num_packets = 50;
+                seq1.start(p_sequencer.pkt_seqr[1]);
+            end
+            begin
+                pkt_flood_seq seq2;
+                seq2 = pkt_flood_seq::type_id::create("seq2");
+                seq2.num_packets = 50;
+                seq2.start(p_sequencer.pkt_seqr[2]);
+            end
+            begin
+                pkt_flood_seq seq3;
+                seq3 = pkt_flood_seq::type_id::create("seq3");
+                seq3.num_packets = 50;
+                seq3.start(p_sequencer.pkt_seqr[3]);
+            end
+        join
+    endtask
+endclass</code></pre>
+
+<h3>Pattern 3: Parameterized Parallel Composition</h3>
+
+<p>For scalable environments, do not hardcode channel count:</p>
+
+<pre><code>class scalable_traffic_vseq extends uvm_sequence;
+    `uvm_declare_p_sequencer(pkt_router_virtual_seqr)
+
+    int num_channels;  // Set by the test
+
+    virtual task body();
+        fork
+            foreach (p_sequencer.pkt_seqr[i]) begin
+                automatic int ch = i;  // Capture loop variable!
+                begin
+                    pkt_flood_seq seq;
+                    seq = pkt_flood_seq::type_id::create($sformatf("seq_%0d", ch));
+                    seq.num_packets = 50;
+                    seq.start(p_sequencer.pkt_seqr[ch]);
+                end
+            end
+        join
+    endtask
+endclass</code></pre>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall: Capturing Loop Variables in <code>fork</code></div>
+  <div class="pitfall-content">
+<pre><code>// WRONG -- all threads see the FINAL value of i
+foreach (seqr[i]) begin
+    fork
+        seq.start(seqr[i]);  // BUG: i is the loop variable, not a copy
+    join_none
+end
+
+// RIGHT -- use 'automatic' to capture the current value
+foreach (seqr[i]) begin
+    automatic int ch = i;
+    fork
+        seq.start(seqr[ch]);  // ch is a separate copy per iteration
+    join_none
+end</code></pre>
+  </div>
+</div>
+
+<h3>Pattern 4: Sequence Layering (Protocol Stack)</h3>
+
+<p>For complex protocols, build layers like a network stack:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 520 290" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow14a" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- Application Layer -->
+    <rect x="20" y="10" width="220" height="42" rx="6" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="130" y="36" fill="#1f2328" text-anchor="middle" font-weight="600">Application Layer Seq</text>
+    <text x="260" y="36" fill="#656d76">"Send 100 packets to channel 2"</text>
+    <line x1="130" y1="52" x2="130" y2="72" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow14a)"/>
+    <!-- Transport Layer -->
+    <rect x="20" y="76" width="220" height="42" rx="6" fill="rgba(88,166,255,0.10)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="130" y="102" fill="#1f2328" text-anchor="middle" font-weight="600">Transport Layer Seq</text>
+    <text x="260" y="102" fill="#656d76">"Fragment into max-size chunks"</text>
+    <line x1="130" y1="118" x2="130" y2="138" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow14a)"/>
+    <!-- Link Layer -->
+    <rect x="20" y="142" width="220" height="42" rx="6" fill="rgba(88,166,255,0.07)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="130" y="168" fill="#1f2328" text-anchor="middle" font-weight="600">Link Layer Seq</text>
+    <text x="260" y="168" fill="#656d76">"Add CRC, framing, byte-stuffing"</text>
+    <line x1="130" y1="184" x2="130" y2="204" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow14a)"/>
+    <!-- Physical Layer -->
+    <rect x="20" y="208" width="220" height="42" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="130" y="234" fill="#1f2328" text-anchor="middle" font-weight="600">Physical Layer Driver</text>
+    <text x="260" y="234" fill="#656d76">"Drive valid/data/ready"</text>
+  </svg>
+  <div class="diagram-caption">Sequence layering follows the protocol stack pattern</div>
+</div>
+
+<pre><code>class app_layer_seq extends uvm_sequence;
+    virtual task body();
+        transport_layer_seq transport;
+
+        // High-level operation: send a message
+        transport = transport_layer_seq::type_id::create("transport");
+        transport.message = "Hello, router!";
+        transport.destination = 2;
+        transport.start(m_sequencer);
+    endtask
+endclass
+
+class transport_layer_seq extends uvm_sequence #(pkt_seq_item);
+    string message;
+    int destination;
+
+    virtual task body();
+        // Fragment message into packet-sized chunks
+        for (int offset = 0; offset &lt; message.len(); offset += 64) begin
+            pkt_seq_item pkt;
+            `uvm_create(pkt)
+            pkt.dst_addr = destination;
+            // Fill payload from message substring
+            // ...
+            `uvm_send(pkt)
+        end
+    endtask
+endclass</code></pre>
+
+<h2>14.3 Building Reusable Verification IP (VIP)</h2>
+
+<h3>What Makes VIP Reusable?</h3>
+
+<p>A reusable VIP can be dropped into any project that uses the same protocol
+without modification. The packet agent components in our project are already
+close to VIP quality.</p>
+
+<h3>VIP Architecture Checklist</h3>
+
+<table>
+  <thead>
+    <tr><th>Component</th><th>Reusable?</th><th>What Makes It Reusable</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Interface</td><td>Yes</td><td>Parameterized widths, standard modports</td></tr>
+    <tr><td>Sequence Item</td><td>Yes</td><td>Complete field set, proper constraints, <code>do_compare</code>/<code>do_copy</code></td></tr>
+    <tr><td>Driver</td><td>Yes</td><td>Protocol-correct, handles backpressure and reset</td></tr>
+    <tr><td>Monitor</td><td>Yes</td><td>Passive, complete transaction reconstruction</td></tr>
+    <tr><td>Sequencer</td><td>Yes</td><td>Thin wrapper with configurable arbitration</td></tr>
+    <tr><td>Agent</td><td>Yes</td><td>Active/passive config, exposes analysis port</td></tr>
+    <tr><td>Sequences</td><td>Partially</td><td>Base sequences are reusable; test-specific ones are not</td></tr>
+    <tr><td>Scoreboard</td><td>No</td><td>DUT-specific reference model</td></tr>
+    <tr><td>Coverage</td><td>Partially</td><td>Protocol coverage is reusable; functional coverage is DUT-specific</td></tr>
+  </tbody>
+</table>
+
+<h3>VIP Design Rules</h3>
+
+<ol>
+  <li><strong>Never hardcode DUT-specific behavior in VIP components.</strong> The APB agent
+    should know about APB protocol, not about the packet router's register map.</li>
+  <li><strong>Parameterize everything configurable.</strong> Data width, address width, number
+    of channels &mdash; all should be parameters.</li>
+  <li><strong>Use configuration objects.</strong> Agent configuration (active/passive, coverage
+    enable, timeouts) should be in a <code>uvm_object</code>, not hardcoded.</li>
+  <li><strong>Provide a complete analysis port interface.</strong> The agent should export
+    analysis ports for every observable event (transactions, errors, coverage).</li>
+  <li><strong>Include protocol assertions.</strong> The interface should assert protocol rules
+    (as our <code>apb_if.sv</code> and <code>pkt_router_if.sv</code> do).</li>
+  <li><strong>Package it properly.</strong> Use a SystemVerilog <code>package</code> for all classes:</li>
+</ol>
+
+<pre><code>package apb_agent_pkg;
+    import uvm_pkg::*;
+    `include "uvm_macros.svh"
+
+    `include "apb_seq_item.sv"
+    `include "apb_driver.sv"
+    `include "apb_monitor.sv"
+    `include "apb_sequencer.sv"
+    `include "apb_agent_config.sv"
+    `include "apb_agent.sv"
+    `include "apb_base_seq.sv"
+endpackage</code></pre>
+
+<h2>14.4 Performance Optimization</h2>
+
+<h3>Common Bottlenecks</h3>
+
+<table>
+  <thead>
+    <tr><th>Bottleneck</th><th>Symptom</th><th>Solution</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Field macros</td><td>Slow compile, large memory</td><td>Use <code>do_compare</code>/<code>do_copy</code> instead</td></tr>
+    <tr><td>Excessive <code>uvm_info</code> at UVM_HIGH</td><td>Slow runtime</td><td>Use UVM_DEBUG for frequent messages</td></tr>
+    <tr><td>Dynamic array reallocation</td><td>Slow sequence items</td><td>Pre-allocate payload arrays</td></tr>
+    <tr><td>Scoreboard ordering</td><td>Hangs or false mismatches</td><td>Use tagged FIFOs or timeouts</td></tr>
+    <tr><td>Coverage sampling</td><td>CPU overhead</td><td>Disable coverage in regression, sample selectively</td></tr>
+  </tbody>
+</table>
+
+<h3>Field Macros: The Performance Trap</h3>
+
+<p>The <code>uvm_field_*</code> macros are convenient but generate substantial code behind
+the scenes:</p>
+
+<pre><code>// EASY but SLOW -- field macros generate ~50 lines of code each
+`uvm_object_utils_begin(pkt_seq_item)
+    `uvm_field_int(src_addr, UVM_ALL_ON)
+    `uvm_field_int(dst_addr, UVM_ALL_ON)
+    `uvm_field_array_int(payload, UVM_ALL_ON)
+`uvm_object_utils_end
+
+// FASTER -- manual implementation
+`uvm_object_utils(pkt_seq_item)
+
+function void do_copy(uvm_object rhs);
+    pkt_seq_item rhs_cast;
+    super.do_copy(rhs);
+    $cast(rhs_cast, rhs);
+    this.src_addr = rhs_cast.src_addr;
+    this.dst_addr = rhs_cast.dst_addr;
+    this.payload  = new[rhs_cast.payload.size()](rhs_cast.payload);
+endfunction
+
+function bit do_compare(uvm_object rhs, uvm_comparer comparer);
+    pkt_seq_item rhs_cast;
+    if (!$cast(rhs_cast, rhs)) return 0;
+    return (this.src_addr == rhs_cast.src_addr) &amp;&amp;
+           (this.dst_addr == rhs_cast.dst_addr) &amp;&amp;
+           (this.payload  == rhs_cast.payload);
+endfunction</code></pre>
+
+<p>For high-volume transactions (millions per simulation), the manual approach can
+be 2-5x faster.</p>
+
+<h3>Message Verbosity Discipline</h3>
+
+<pre><code>// BAD -- this fires every clock cycle in the monitor
+`uvm_info("MON", $sformatf("data=%0h valid=%0b", data, valid), UVM_HIGH)
+
+// GOOD -- only log when something interesting happens
+if (valid &amp;&amp; ready)
+    `uvm_info("MON", $sformatf("Handshake: data=%0h", data), UVM_HIGH)
+
+// BEST -- use UVM_DEBUG for truly noisy per-cycle messages
+`uvm_info("MON", $sformatf("cycle: data=%0h", data), UVM_DEBUG)</code></pre>
+
+<h3>Scoreboard Timeouts</h3>
+
+<p>A scoreboard that waits indefinitely for a matching transaction will hang if
+the DUT drops a packet:</p>
+
+<pre><code>// Add a timeout to scoreboard comparisons
+task check_output(int channel);
+    pkt_seq_item expected, actual;
+
+    expected_fifo[channel].get(expected);
+
+    fork
+        actual_fifo[channel].get(actual);
+        begin
+            #10us;
+            `uvm_error("SCOREBOARD",
+                $sformatf("Timeout waiting for output on channel %0d", channel))
+            return;
+        end
+    join_any
+    disable fork;
+
+    if (!expected.compare(actual))
+        `uvm_error("SCOREBOARD", "Mismatch!")
+endtask</code></pre>
+
+<h2>14.5 Multi-Channel Sequencer Strategies</h2>
+
+<h3>Centralized vs. Distributed Control</h3>
+
+<table>
+  <thead>
+    <tr><th>Strategy</th><th>Description</th><th>Best For</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>Centralized</strong></td><td>Virtual sequencer coordinates all channels</td><td>Complex inter-channel dependencies</td></tr>
+    <tr><td><strong>Distributed</strong></td><td>Each channel runs independently</td><td>Simple, scalable, parallel stimulus</td></tr>
+    <tr><td><strong>Hybrid</strong></td><td>Virtual sequencer sets up config; channels run independently</td><td>Most real designs</td></tr>
+  </tbody>
+</table>
+
+<h3>Centralized: Virtual Sequence Controls Everything</h3>
+
+<pre><code>class round_robin_vseq extends uvm_sequence;
+    `uvm_declare_p_sequencer(pkt_router_virtual_seqr)
+
+    virtual task body();
+        // Send one packet to each channel in round-robin order
+        repeat (100) begin
+            foreach (p_sequencer.pkt_seqr[ch]) begin
+                pkt_seq_item pkt;
+                `uvm_do_on(pkt, p_sequencer.pkt_seqr[ch])
+            end
+        end
+    endtask
+endclass</code></pre>
+
+<h3>Distributed: Independent Channel Sequences</h3>
+
+<pre><code>class independent_channels_test extends base_test;
+    virtual task run_phase(uvm_phase phase);
+        phase.raise_objection(this);
+
+        // Start independent sequences on each channel
+        foreach (env.m_pkt_agents[i]) begin
+            automatic int ch = i;
+            fork begin
+                random_traffic_seq seq;
+                seq = random_traffic_seq::type_id::create($sformatf("seq_%0d", ch));
+                seq.start(env.m_pkt_agents[ch].seqr);
+            end join_none
+        end
+
+        // Wait for all to finish
+        wait fork;
+        phase.drop_objection(this);
+    endtask
+endclass</code></pre>
+
+<h3>Coordinating Multiple Sequencers</h3>
+
+<p>When channels must synchronize (e.g., test that two channels sending to the
+same destination cause backpressure):</p>
+
+<pre><code>class contention_vseq extends uvm_sequence;
+    `uvm_declare_p_sequencer(pkt_router_virtual_seqr)
+
+    event channels_ready;
+    int ready_count = 0;
+
+    virtual task body();
+        fork
+            // Channel 0: prepare then wait for sync
+            begin
+                pkt_seq_item pkt;
+                `uvm_create_on(pkt, p_sequencer.pkt_seqr[0])
+                pkt.dst_addr = 8'h02;  // Both target channel 2
+                ready_count++;
+                if (ready_count == 2) -&gt; channels_ready;
+                else wait (channels_ready.triggered);
+                `uvm_send(pkt)
+            end
+
+            // Channel 1: prepare then wait for sync
+            begin
+                pkt_seq_item pkt;
+                `uvm_create_on(pkt, p_sequencer.pkt_seqr[1])
+                pkt.dst_addr = 8'h02;  // Same destination -- contention!
+                ready_count++;
+                if (ready_count == 2) -&gt; channels_ready;
+                else wait (channels_ready.triggered);
+                `uvm_send(pkt)
+            end
+        join
+    endtask
+endclass</code></pre>
+
+<h2>14.6 Predict: Test Your Understanding</h2>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: Scaling to 16 channels</div>
+  <div class="predict-content">
+    <p>How would you verify a DUT with 16 identical channels efficiently? Think about parameterization, VIP reuse, and test strategy.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>You would NOT write 16 separate agents, 16 separate tests, or 16 separate
+        scoreboards. Instead:</p>
+        <ol>
+          <li><strong>Parameterize the environment.</strong> The <code>pkt_router_env_cfg</code> already has
+            <code>num_channels</code> as a parameter. The environment creates <code>num_channels</code> agents
+            in a loop. One agent class serves all channels.</li>
+          <li><strong>Parameterize the DUT.</strong> The RTL <code>packet_router</code> already uses
+            <code>parameter int NUM_CHANNELS = 4</code>. Change it to 16 for verification.</li>
+          <li><strong>Use array-based infrastructure.</strong> Scoreboard and coverage use dynamic
+            arrays indexed by channel number. One class, N instances.</li>
+          <li><strong>Run scalable virtual sequences.</strong> Use <code>foreach</code> loops over the sequencer
+            array instead of hardcoding channel indices.</li>
+          <li><strong>Test strategy:</strong>
+            <ul>
+              <li>Run full random traffic on all 16 channels simultaneously.</li>
+              <li>Run targeted tests on channel pairs (contention, priority, routing).</li>
+              <li>Use coverage to identify untested channel combinations.</li>
+              <li>Regression with different seeds exercises different channel interactions.</li>
+            </ul>
+          </li>
+          <li><strong>Performance:</strong> With 16 channels, simulation is 4x slower than 4 channels.
+            Use scoreboard filtering (only check selected channels per test), coverage
+            sampling throttling, and reduced verbosity.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>14.7 UVM Messaging and Reporting Customization</h2>
+
+<h3>Controlling Verbosity</h3>
+
+<pre><code>// Command line: show all messages up to UVM_HIGH
+// +UVM_VERBOSITY=UVM_HIGH
+
+// Per-component override:
+env.m_pkt_agents[0].drv.set_report_verbosity_level(UVM_DEBUG);
+
+// Per-ID override:
+env.set_report_verbosity_level_hier(UVM_FULL);</code></pre>
+
+<h3>Custom Report Server</h3>
+
+<p>To redirect messages to a file, filter duplicates, or format output:</p>
+
+<pre><code>class custom_report_server extends uvm_report_server;
+    int error_count_by_id[string];
+
+    virtual function string compose_report_message(
+        uvm_report_message report_message,
+        string report_object_name = ""
+    );
+        // Custom format: timestamp + severity + ID + message
+        return $sformatf("[%0t] %s (%s): %s",
+            $time,
+            report_message.get_severity().name(),
+            report_message.get_id(),
+            report_message.get_message());
+    endfunction
+endclass
+
+// Install in the test:
+class my_test extends base_test;
+    virtual function void start_of_simulation_phase(uvm_phase phase);
+        custom_report_server srv = new();
+        uvm_report_server::set_server(srv);
+    endfunction
+endclass</code></pre>
+
+<h3>Demoting and Promoting Messages</h3>
+
+<pre><code>// Downgrade a specific error to a warning (useful during bring-up)
+env.set_report_severity_id_override(UVM_ERROR, "SCOREBOARD_MISMATCH", UVM_WARNING);
+
+// Promote a warning to an error (tighten checking for regression)
+env.set_report_severity_id_override(UVM_WARNING, "PROTOCOL_VIOLATION", UVM_ERROR);
+
+// Set max number of errors before UVM_FATAL
+uvm_report_server::get_server().set_max_quit_count(50);</code></pre>
+
+<h2>14.8 Building for Regression</h2>
+
+<h3>Test Selection with <code>+UVM_TESTNAME</code></h3>
+
+<pre><code># Run a specific test
+vsim +UVM_TESTNAME=basic_packet_test
+
+# Run with a specific random seed
+vsim +UVM_TESTNAME=random_stress_test +ntb_random_seed=12345</code></pre>
+
+<h3>Plusarg-Driven Configuration</h3>
+
+<pre><code>class configurable_test extends base_test;
+    virtual function void build_phase(uvm_phase phase);
+        int num_pkts;
+        string mode;
+
+        super.build_phase(phase);
+
+        // Read plusargs from command line
+        if ($value$plusargs("NUM_PACKETS=%d", num_pkts))
+            cfg.num_packets = num_pkts;
+
+        if ($value$plusargs("ROUTING_MODE=%s", mode)) begin
+            case (mode)
+                "round_robin": cfg.routing_mode = 0;
+                "priority":    cfg.routing_mode = 1;
+                "hash":        cfg.routing_mode = 2;
+            endcase
+        end
+    endfunction
+endclass</code></pre>
+
+<pre><code>vsim +UVM_TESTNAME=configurable_test +NUM_PACKETS=1000 +ROUTING_MODE=priority</code></pre>
+
+<h3>Seed Management</h3>
+
+<p>Every constrained-random simulation should be reproducible:</p>
+
+<pre><code># Save the seed from a failing run
+vsim +ntb_random_seed=random ... 2&gt;&amp;1 | tee sim.log
+# Log contains: "Sv_Seed = 42"
+
+# Reproduce the failure
+vsim +ntb_random_seed=42 ...</code></pre>
+
+<h3>Regression Script Pattern</h3>
+
+<pre><code>#!/bin/bash
+TESTS="basic_packet_test random_stress_test priority_test reset_test ral_test"
+SEEDS="random random random 42 random"
+
+for test in $TESTS; do
+    for run in $(seq 1 5); do
+        vsim +UVM_TESTNAME=$test +ntb_random_seed=random \
+             -do "run -all; quit" \
+             &gt; logs/${test}_run${run}.log 2&gt;&amp;1 &amp;
+    done
+done
+
+wait
+grep -l "UVM_ERROR\|UVM_FATAL" logs/*.log</code></pre>
+
+<h2>14.9 Parameterized Components and Environments</h2>
+
+<h3>Parameterizing the Agent</h3>
+
+<pre><code>class pkt_agent #(int DATA_WIDTH = 8) extends uvm_agent;
+    `uvm_component_param_utils(pkt_agent#(DATA_WIDTH))
+
+    pkt_driver #(DATA_WIDTH) drv;
+    pkt_monitor #(DATA_WIDTH) mon;
+
+    // ...
+endclass
+
+// In the environment:
+pkt_agent #(.DATA_WIDTH(16)) wide_agent;
+pkt_agent #(.DATA_WIDTH(8))  narrow_agent;</code></pre>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall: Factory with Parameterized Classes</div>
+  <div class="pitfall-content">
+    <p>Parameterized classes require <code>uvm_component_param_utils</code> instead of
+    <code>uvm_component_utils</code>. Factory overrides must specify the exact parameter values:</p>
+<pre><code>// Override only works for the specific parameterization
+pkt_agent#(8)::type_id::set_type_override(
+    custom_pkt_agent#(8)::get_type());
+
+// This does NOT affect pkt_agent#(16)</code></pre>
+  </div>
+</div>
+
+<h3>Environment-Level Parameterization</h3>
+
+<p>Rather than parameterizing classes (which complicates the factory), use
+configuration objects:</p>
+
+<pre><code>class pkt_router_env_cfg extends uvm_object;
+    rand int unsigned num_channels;
+    int data_width = 8;
+    int addr_width = 12;
+    // ...
+endclass
+
+class pkt_router_env extends uvm_env;
+    // Use cfg.num_channels to size arrays, not a class parameter
+    virtual function void build_phase(uvm_phase phase);
+        m_pkt_agents = new[m_cfg.num_channels];
+        foreach (m_pkt_agents[i]) begin
+            m_pkt_agents[i] = pkt_agent::type_id::create(
+                $sformatf("pkt_agent[%0d]", i), this);
+        end
+    endfunction
+endclass</code></pre>
+
+<p>This is the approach used in our project's <code>pkt_router_env.sv</code>, and it is the
+recommended pattern for most designs.</p>
+
+<h2>14.10 Exercise 1: Parameterize for Variable Channel Count</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Eight-Channel Test</div>
+  <div class="exercise-content">
+    <p><strong>Goal:</strong> Modify a test to verify the packet router with 8 channels instead of
+    the default 4, without changing any environment or agent source code.</p>
+
+    <p><strong>Steps:</strong></p>
+    <ol>
+      <li>Create a test class that overrides <code>num_channels</code> in the configuration.</li>
+      <li>Ensure the DUT is also parameterized with <code>NUM_CHANNELS=8</code>.</li>
+      <li>Start a scalable virtual sequence that sends traffic on all 8 channels.</li>
+    </ol>
+
+    <p><strong>Starter code:</strong></p>
+
+<pre><code>class eight_channel_test extends base_test;
+    `uvm_component_utils(eight_channel_test)
+
+    function new(string name, uvm_component parent);
+        super.new(name, parent);
+    endfunction
+
+    virtual function void build_phase(uvm_phase phase);
+        // TODO: Configure for 8 channels
+        // Hint: Create a pkt_router_env_cfg, set num_channels = 8,
+        //       and push it into config_db before calling super.build_phase()
+    endfunction
+
+    virtual task run_phase(uvm_phase phase);
+        // TODO: Start a scalable sequence on all 8 channels
+    endtask
+endclass</code></pre>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>class eight_channel_test extends base_test;
+    `uvm_component_utils(eight_channel_test)
+
+    function new(string name, uvm_component parent);
+        super.new(name, parent);
+    endfunction
+
+    virtual function void build_phase(uvm_phase phase);
+        pkt_router_env_cfg cfg;
+        cfg = pkt_router_env_cfg::type_id::create("cfg");
+
+        // Override channel count
+        cfg.num_channels = 8;
+
+        // Resize per-channel arrays
+        cfg.pkt_agent_is_active = new[8];
+        cfg.channel_enable = new[8];
+        cfg.channel_priority = new[8];
+        foreach (cfg.pkt_agent_is_active[i]) begin
+            cfg.pkt_agent_is_active[i] = UVM_ACTIVE;
+            cfg.channel_enable[i] = 1;
+            cfg.channel_priority[i] = i % 4;
+        end
+
+        // Push config before parent builds the environment
+        uvm_config_db#(pkt_router_env_cfg)::set(this, "env*", "env_cfg", cfg);
+
+        super.build_phase(phase);
+    endfunction
+
+    virtual task run_phase(uvm_phase phase);
+        phase.raise_objection(this);
+
+        fork
+            foreach (env.m_pkt_agents[i]) begin
+                automatic int ch = i;
+                begin
+                    pkt_flood_seq seq;
+                    seq = pkt_flood_seq::type_id::create($sformatf("seq_%0d", ch));
+                    seq.num_packets = 25;
+                    seq.start(env.m_pkt_agents[ch].seqr);
+                end
+            end
+        join
+
+        #500ns;  // Drain time
+        phase.drop_objection(this);
+    endtask
+endclass</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>14.11 Exercise 2: Create a Coverage-Adaptive Sequence</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Adaptive Sequence</div>
+  <div class="exercise-content">
+    <p><strong>Goal:</strong> Write a sequence that checks coverage after every 50 packets and
+    adjusts its constraint profile to target uncovered bins.</p>
+
+    <p><strong>Starter code:</strong></p>
+
+<pre><code>class coverage_adaptive_seq extends uvm_sequence #(pkt_seq_item);
+    `uvm_object_utils(coverage_adaptive_seq)
+
+    int total_packets = 500;
+    real target_coverage = 95.0;
+
+    // TODO: Add a handle to a coverage collector or covergroup
+
+    function new(string name = "coverage_adaptive_seq");
+        super.new(name);
+    endfunction
+
+    virtual task body();
+        int sent = 0;
+
+        while (sent &lt; total_packets) begin
+            // Send a batch of 50 packets
+            repeat (50) begin
+                pkt_seq_item pkt;
+                `uvm_create(pkt)
+                // TODO: Adjust constraints based on coverage
+                assert(pkt.randomize());
+                `uvm_send(pkt)
+                sent++;
+            end
+
+            // TODO: Check coverage and decide whether to adjust strategy
+        end
+    endtask
+endclass</code></pre>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>class coverage_adaptive_seq extends uvm_sequence #(pkt_seq_item);
+    `uvm_object_utils(coverage_adaptive_seq)
+
+    int total_packets = 500;
+    real target_coverage = 95.0;
+
+    // Phase tracking
+    typedef enum {PHASE_RANDOM, PHASE_HIGH_PRI, PHASE_LARGE_PKT, PHASE_DONE} phase_t;
+    phase_t current_phase = PHASE_RANDOM;
+
+    function new(string name = "coverage_adaptive_seq");
+        super.new(name);
+    endfunction
+
+    virtual task body();
+        int sent = 0;
+
+        while (sent &lt; total_packets) begin
+            // Send a batch
+            repeat (50) begin
+                pkt_seq_item pkt;
+                `uvm_create(pkt)
+
+                case (current_phase)
+                    PHASE_RANDOM: begin
+                        assert(pkt.randomize());
+                    end
+                    PHASE_HIGH_PRI: begin
+                        assert(pkt.randomize() with {
+                            priority_level inside {2, 3};
+                        });
+                    end
+                    PHASE_LARGE_PKT: begin
+                        assert(pkt.randomize() with {
+                            payload.size() inside {[129:256]};
+                        });
+                    end
+                    PHASE_DONE: begin
+                        assert(pkt.randomize());
+                    end
+                endcase
+
+                `uvm_send(pkt)
+                sent++;
+            end
+
+            // Evaluate and adapt
+            if (sent &lt; 200)
+                current_phase = PHASE_RANDOM;
+            else if (sent &lt; 350)
+                current_phase = PHASE_HIGH_PRI;
+            else if (sent &lt; 450)
+                current_phase = PHASE_LARGE_PKT;
+            else
+                current_phase = PHASE_DONE;
+
+            `uvm_info("ADAPTIVE_SEQ",
+                $sformatf("Batch complete: sent=%0d, phase=%s",
+                          sent, current_phase.name()), UVM_MEDIUM)
+        end
+    endtask
+endclass</code></pre>
+
+        <p>In a real environment, replace the <code>sent</code> count logic with actual coverage queries:</p>
+
+<pre><code>real pri_cov = cov_handle.cp_priority.get_coverage();
+real size_cov = cov_handle.cp_payload_size.get_coverage();
+
+if (pri_cov &lt; 80.0) current_phase = PHASE_HIGH_PRI;
+else if (size_cov &lt; 80.0) current_phase = PHASE_LARGE_PKT;
+else current_phase = PHASE_RANDOM;</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>14.12 Debugging Techniques</h2>
+
+<h3>Transaction Recording for Waveform Correlation</h3>
+
+<p>UVM can record transactions as waveform annotations:</p>
+
+<pre><code>class pkt_monitor extends uvm_monitor;
+    virtual task collect_packet();
+        // ... reconstruct packet ...
+
+        // Record the transaction for waveform viewing
+        begin
+            uvm_tr_stream stream;
+            uvm_recorder recorder;
+
+            stream = get_tr_stream("pkt_stream");
+            recorder = stream.open_recorder("pkt_txn");
+            observed_pkt.record(recorder);
+            recorder.close();
+        end
+
+        ap.write(observed_pkt);
+    endtask
+endclass</code></pre>
+
+<h3>Debug Verbosity Hierarchy</h3>
+
+<pre><code># Global high verbosity (very noisy)
++UVM_VERBOSITY=UVM_DEBUG
+
+# Per-component verbosity (targeted)
++uvm_set_verbosity=*pkt_agent[0].drv*,PKT_DRV,UVM_DEBUG,run
+
+# Per-ID verbosity (very targeted)
++uvm_set_verbosity=*,SCOREBOARD,UVM_FULL,run</code></pre>
+
+<h2>14.13 Common Misunderstandings and Anti-Patterns</h2>
+
+<h3>1. Parameterization vs. Configuration</h3>
+
+<p><strong>Parameterization</strong> (SystemVerilog <code>parameter</code>): Compile-time. Cannot change
+between tests. Creates separate types for each parameter set.</p>
+
+<p><strong>Configuration</strong> (<code>uvm_config_db</code> / config objects): Run-time. Can change
+per-test. One type serves all configurations.</p>
+
+<p><strong>Use parameterization for:</strong> Interface widths, array sizes that affect port declarations.</p>
+
+<p><strong>Use configuration for:</strong> Number of agents, enable flags, timeout values, stimulus distributions.</p>
+
+<h3>2. VIP Boundaries</h3>
+
+<p>A common mistake is putting DUT-specific logic in VIP components:</p>
+
+<pre><code>// WRONG -- DUT-specific knowledge in the agent
+class pkt_agent extends uvm_agent;
+    virtual task configure_router_channels();
+        // This belongs in a sequence, not the agent!
+    endtask
+endclass</code></pre>
+
+<p>The agent should only know about the <strong>protocol</strong>. Everything DUT-specific goes
+in sequences, tests, and the environment.</p>
+
+<h3>3. Industry Anti-Patterns to Avoid</h3>
+
+<table>
+  <thead>
+    <tr><th>Anti-Pattern</th><th>Why It Is Bad</th><th>Better Approach</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Global variables for config</td><td>Untraceable, non-reusable</td><td><code>uvm_config_db</code></td></tr>
+    <tr><td><code>$finish</code> in components</td><td>Bypasses UVM cleanup phases</td><td>Use objections</td></tr>
+    <tr><td>Hardcoded delays in driver</td><td>Not portable across clock frequencies</td><td>Use clocking blocks</td></tr>
+    <tr><td>Scoreboard in the test</td><td>Not reusable</td><td>Put it in the environment</td></tr>
+    <tr><td>One mega-sequence per test</td><td>Not composable</td><td>Layered sequences</td></tr>
+    <tr><td>Direct interface access in sequences</td><td>Breaks abstraction</td><td>Use sequence items and drivers</td></tr>
+  </tbody>
+</table>
+
+<h2>14.14 Checkpoint Quiz</h2>
+
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> You have a 256-byte payload constraint but want one test to send only 64-byte packets. What is the cleanest way to achieve this without subclassing the sequence item?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Use inline constraints or constraint mode:</p>
+<pre><code>// Option A: inline constraint
+assert(pkt.randomize() with { payload.size() == 64; });
+
+// Option B: constraint mode
+pkt.c_payload_size.constraint_mode(0);
+assert(pkt.randomize() with { payload.size() == 64; });</code></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> A virtual sequence needs to send packets on channels 0 and 3 simultaneously while programming registers via APB. Sketch the <code>body()</code> task.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+<pre><code>virtual task body();
+    fork
+        begin  // Thread 1: Send packets on channel 0
+            pkt_seq.start(p_sequencer.pkt_seqr[0]);
+        end
+        begin  // Thread 2: Send packets on channel 3
+            pkt_seq.start(p_sequencer.pkt_seqr[3]);
+        end
+        begin  // Thread 3: Program registers
+            apb_config_seq.start(p_sequencer.apb_seqr);
+        end
+    join
+endtask</code></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> Your simulation takes 2 hours. The profiler shows 40% of time is spent in <code>do_compare</code>. What are two ways to speed it up?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>(1) Replace <code>uvm_field_*</code> macros with manual <code>do_compare()</code> that only
+        checks relevant fields. (2) Compare only key fields (e.g., just src, dst,
+        payload) and skip metadata fields that are not essential for correctness.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> What is the difference between <code>uvm_component_utils</code> and <code>uvm_component_param_utils</code>? When do you need the latter?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><code>uvm_component_utils</code> is for non-parameterized classes.
+        <code>uvm_component_param_utils</code> is for parameterized classes (<code>class foo #(int W)</code>).
+        The latter is needed because the factory must handle each parameterization as a distinct type.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> A regression runs 500 random seeds. 3 seeds fail. How do you reproduce a specific failure?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Re-run the simulation with the same seed:
+        <code>vsim +UVM_TESTNAME=&lt;test&gt; +ntb_random_seed=&lt;failing_seed&gt;</code>.
+        The seed is printed in the simulation log at startup.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q6.</strong> You want to add error injection to the driver without modifying its source code. Name two UVM mechanisms you could use.</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>(1) <strong>Callbacks:</strong> Register a callback that modifies the transaction
+        in a <code>pre_drive</code> hook. (2) <strong>Factory override:</strong> Register a derived driver
+        class that adds error injection in its <code>drive_packet</code> method.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q7.</strong> Your environment works for 4 channels. When you change to 8 channels, you get null handle errors in the scoreboard. What is the likely cause?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>The scoreboard likely has hardcoded array sizes (e.g., <code>fifo[4]</code>) or
+        does not use <code>num_channels</code> from the configuration to size its internal arrays.
+        The dynamic array was not resized to match the new channel count.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q8.</strong> What is the advantage of using <code>foreach</code> with <code>automatic</code> variables in a <code>fork</code> block versus manually writing separate <code>fork</code> threads?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>Scalability. With <code>foreach</code> + <code>automatic</code>, the code works for any
+        number of channels (4, 8, 16) without modification. Manually writing separate
+        threads requires editing the code every time the channel count changes and
+        is error-prone (copy-paste bugs).</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>14.15 What's Next</h2>
+
+<p>You have now covered the full spectrum of UVM concepts, from basic agents to
+advanced scaling patterns. The final lesson brings everything together: a
+complete project walkthrough, a template you can adapt for your own designs,
+and a comprehensive set of exercises that test every concept from this course.</p>
+
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-13" onclick="UVMTutorial.navigateToLesson(13);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn" href="#lesson-15" onclick="UVMTutorial.navigateToLesson(15);return false">Next &rarr;</a>
+</div>

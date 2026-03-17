@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400" width="800" height="400">
+  <style>
+    text { font-family: Inter, system-ui, sans-serif; fill: #1f2328; }
+    .title { font-size: 13px; font-weight: 600; }
+    .label { font-size: 11px; font-weight: 500; }
+    .small { font-size: 9px; opacity: 0.6; }
+  </style>
+  <defs>
+    <marker id="vs-a" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#0969da"/></marker>
+    <marker id="vs-g" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#1a7f37"/></marker>
+    <marker id="vs-o" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#9a6700"/></marker>
+    <marker id="vs-p" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#8250df"/></marker>
+  </defs>
+
+  <!-- Virtual Sequence at top -->
+  <rect x="270" y="15" width="260" height="50" rx="6" fill="#8250df" fill-opacity="0.1" stroke="#8250df" stroke-width="2"/>
+  <text x="400" y="38" class="title" text-anchor="middle" fill="#8250df">Virtual Sequence</text>
+  <text x="400" y="55" class="small" text-anchor="middle" fill="#8250df" opacity="0.7">Coordinates all sub-sequences</text>
+
+  <!-- Arrows from virtual sequence down to sequencers -->
+  <line x1="330" y1="65" x2="100" y2="110" stroke="#8250df" stroke-width="1.5" marker-end="url(#vs-p)"/>
+  <line x1="370" y1="65" x2="260" y2="110" stroke="#0969da" stroke-width="1.5" marker-end="url(#vs-a)"/>
+  <line x1="410" y1="65" x2="420" y2="110" stroke="#0969da" stroke-width="1.5" marker-end="url(#vs-a)"/>
+  <line x1="440" y1="65" x2="580" y2="110" stroke="#0969da" stroke-width="1.5" marker-end="url(#vs-a)"/>
+  <line x1="470" y1="65" x2="700" y2="110" stroke="#0969da" stroke-width="1.5" marker-end="url(#vs-a)"/>
+
+  <!-- APB Sequencer -->
+  <rect x="40" y="115" width="120" height="38" rx="6" fill="#f8f9fa" stroke="#9a6700" stroke-width="1.5"/>
+  <text x="100" y="133" class="label" text-anchor="middle" fill="#9a6700">APB Seqr</text>
+  <text x="100" y="147" class="small" text-anchor="middle">Config/Status</text>
+
+  <!-- Pkt Sequencers -->
+  <rect x="200" y="115" width="120" height="38" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+  <text x="260" y="133" class="label" text-anchor="middle" fill="#0969da">Pkt Seqr 0</text>
+  <text x="260" y="147" class="small" text-anchor="middle">Input port 0</text>
+
+  <rect x="360" y="115" width="120" height="38" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+  <text x="420" y="133" class="label" text-anchor="middle" fill="#0969da">Pkt Seqr 1</text>
+  <text x="420" y="147" class="small" text-anchor="middle">Input port 1</text>
+
+  <rect x="520" y="115" width="120" height="38" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+  <text x="580" y="133" class="label" text-anchor="middle" fill="#0969da">Pkt Seqr 2</text>
+  <text x="580" y="147" class="small" text-anchor="middle">Input port 2</text>
+
+  <rect x="660" y="115" width="120" height="38" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+  <text x="720" y="133" class="label" text-anchor="middle" fill="#0969da">Pkt Seqr 3</text>
+  <text x="720" y="147" class="small" text-anchor="middle">Input port 3</text>
+
+  <!-- Arrows to drivers -->
+  <line x1="100" y1="153" x2="100" y2="195" stroke="#9a6700" stroke-width="1.5" marker-end="url(#vs-o)"/>
+  <line x1="260" y1="153" x2="260" y2="195" stroke="#0969da" stroke-width="1.5" marker-end="url(#vs-a)"/>
+  <line x1="420" y1="153" x2="420" y2="195" stroke="#0969da" stroke-width="1.5" marker-end="url(#vs-a)"/>
+  <line x1="580" y1="153" x2="580" y2="195" stroke="#0969da" stroke-width="1.5" marker-end="url(#vs-a)"/>
+  <line x1="720" y1="153" x2="720" y2="195" stroke="#0969da" stroke-width="1.5" marker-end="url(#vs-a)"/>
+
+  <!-- Drivers -->
+  <rect x="55" y="200" width="90" height="34" rx="6" fill="#f8f9fa" stroke="#9a6700" stroke-width="1.2"/>
+  <text x="100" y="221" class="label" text-anchor="middle" fill="#9a6700">APB Drv</text>
+
+  <rect x="215" y="200" width="90" height="34" rx="6" fill="#f8f9fa" stroke="#1a7f37" stroke-width="1.2"/>
+  <text x="260" y="221" class="label" text-anchor="middle" fill="#1a7f37">Pkt Drv 0</text>
+
+  <rect x="375" y="200" width="90" height="34" rx="6" fill="#f8f9fa" stroke="#1a7f37" stroke-width="1.2"/>
+  <text x="420" y="221" class="label" text-anchor="middle" fill="#1a7f37">Pkt Drv 1</text>
+
+  <rect x="535" y="200" width="90" height="34" rx="6" fill="#f8f9fa" stroke="#1a7f37" stroke-width="1.2"/>
+  <text x="580" y="221" class="label" text-anchor="middle" fill="#1a7f37">Pkt Drv 2</text>
+
+  <rect x="675" y="200" width="90" height="34" rx="6" fill="#f8f9fa" stroke="#1a7f37" stroke-width="1.2"/>
+  <text x="720" y="221" class="label" text-anchor="middle" fill="#1a7f37">Pkt Drv 3</text>
+
+  <!-- Virtual interface line -->
+  <line x1="30" y1="270" x2="770" y2="270" stroke="#0969da" stroke-width="1" stroke-dasharray="6,3" opacity="0.5"/>
+  <text x="400" y="285" class="small" text-anchor="middle" fill="#0969da" opacity="0.8">Virtual Interfaces</text>
+
+  <!-- Arrows from drivers to DUT -->
+  <line x1="100" y1="234" x2="100" y2="300" stroke="#9a6700" stroke-width="1" marker-end="url(#vs-o)"/>
+  <line x1="260" y1="234" x2="260" y2="300" stroke="#1a7f37" stroke-width="1" marker-end="url(#vs-g)"/>
+  <line x1="420" y1="234" x2="420" y2="300" stroke="#1a7f37" stroke-width="1" marker-end="url(#vs-g)"/>
+  <line x1="580" y1="234" x2="580" y2="300" stroke="#1a7f37" stroke-width="1" marker-end="url(#vs-g)"/>
+  <line x1="720" y1="234" x2="720" y2="300" stroke="#1a7f37" stroke-width="1" marker-end="url(#vs-g)"/>
+
+  <!-- DUT -->
+  <rect x="80" y="305" width="640" height="70" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="2"/>
+  <text x="400" y="335" class="title" text-anchor="middle" font-size="15">DUT (Packet Router)</text>
+  <text x="400" y="355" class="small" text-anchor="middle">APB config interface + 4 packet input ports</text>
+
+  <!-- Port labels on DUT -->
+  <text x="100" y="368" class="small" text-anchor="middle" fill="#9a6700" opacity="0.8">APB</text>
+  <text x="260" y="368" class="small" text-anchor="middle" fill="#1a7f37" opacity="0.8">Port 0</text>
+  <text x="420" y="368" class="small" text-anchor="middle" fill="#1a7f37" opacity="0.8">Port 1</text>
+  <text x="580" y="368" class="small" text-anchor="middle" fill="#1a7f37" opacity="0.8">Port 2</text>
+  <text x="720" y="368" class="small" text-anchor="middle" fill="#1a7f37" opacity="0.8">Port 3</text>
+</svg>

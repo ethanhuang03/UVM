@@ -1,0 +1,875 @@
+<!-- Lesson 9 content -->
+<h1>Lesson 9: Functional Coverage &mdash; Knowing When You Are Done</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 45-60 minutes</span>
+  <span><strong>Prerequisites:</strong> Lessons 1-8 (Scoreboards, TLM, Sequences)</span>
+</div>
+
+<blockquote>
+  <p><strong>Where we are:</strong> You have a self-checking testbench. Sequences generate
+  stimulus, drivers push it into the DUT, monitors observe the result, and the
+  scoreboard verifies correctness. Everything passes. But here is the hard
+  question: <em>have you tested enough?</em> Functional coverage answers that question.</p>
+</blockquote>
+
+<!-- Section 9.1 -->
+<h2>9.1 Why Functional Coverage Matters</h2>
+
+<h3>Code coverage is not enough</h3>
+
+<p>Your simulator can measure <strong>code coverage</strong> automatically: which lines of RTL
+were executed, which branches were taken, which FSM states were visited. You
+might reach 95% code coverage and feel confident. But consider this:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 500 100" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <rect x="10" y="5" width="480" height="88" rx="6" fill="rgba(248,81,73,0.08)" stroke="#cf222e" stroke-width="1.5"/>
+    <text x="30" y="28" fill="#1f2328">The DUT has a routing table with 16 entries.</text>
+    <text x="30" y="48" fill="#1f2328">Your test only ever routes to channel 0.</text>
+    <text x="30" y="68" fill="#3ac16e" font-weight="600">Code coverage: 95%</text>
+    <text x="210" y="68" fill="#656d76">(most logic exercised)</text>
+    <text x="30" y="86" fill="#cf222e" font-weight="600">Bug missed: critical bug in channels 1-15</text>
+  </svg>
+</div>
+
+<p>Code coverage tells you what <em>code</em> ran. Functional coverage tells you what
+<em>scenarios</em> were tested. They answer different questions:</p>
+
+<table>
+  <thead>
+    <tr><th>Metric</th><th>Question It Answers</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Code coverage</td><td>&ldquo;Which lines of RTL were executed?&rdquo;</td></tr>
+    <tr><td>Functional coverage</td><td>&ldquo;Which scenarios from my verification plan were exercised?&rdquo;</td></tr>
+  </tbody>
+</table>
+
+<h3>The verification closure equation</h3>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 480 130" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <rect x="10" y="5" width="460" height="120" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="30" y="30" fill="#0969da" font-weight="700" font-size="14">Verification "done" =</text>
+    <text x="50" y="52" fill="#1f2328">+ Functional coverage goals met</text>
+    <text x="50" y="72" fill="#1f2328">+ Code coverage goals met</text>
+    <text x="50" y="92" fill="#1f2328">+ All bugs found and fixed</text>
+    <text x="50" y="112" fill="#1f2328">+ Sign-off review</text>
+  </svg>
+</div>
+
+<p>Functional coverage is the <em>measurable proof</em> that your verification plan was
+executed.</p>
+
+<!-- Section 9.2 - PREDICT -->
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: Why Might 100% Code Coverage Still Miss Bugs?</div>
+  <div class="predict-content">
+    <p><strong>Question:</strong> You achieve 100% line coverage, 100% branch coverage, and 100%
+    FSM coverage on the packet router RTL. Is the design verified?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>No. Here are scenarios that 100% code coverage can miss:</p>
+
+        <ol>
+          <li><strong>Missing functionality:</strong> If the RTL does not implement a required feature
+          (e.g., priority inversion handling), there is no code to cover.</li>
+          <li><strong>Value-dependent bugs:</strong> A multiplication bug that only manifests when
+          both operands exceed 128. The multiplier code was covered, but not with
+          the triggering values.</li>
+          <li><strong>Cross-domain interactions:</strong> Channel 0 works alone, channel 1 works alone,
+          but they deadlock when both are active simultaneously.</li>
+          <li><strong>Timing-dependent bugs:</strong> A race condition that only occurs when two events
+          happen within 1 clock cycle of each other.</li>
+          <li><strong>Configuration-dependent bugs:</strong> The DUT works in round-robin mode and in
+          priority mode, but switching between them mid-operation causes corruption.</li>
+        </ol>
+
+        <p>Functional coverage explicitly targets these scenarios by defining coverpoints
+        for specific values, crosses between features, and transition sequences.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 9.3 -->
+<h2>9.3 Covergroups, Coverpoints, and Cross Coverage</h2>
+
+<p>SystemVerilog provides three building blocks for functional coverage.</p>
+
+<h3>Covergroup</h3>
+
+<p>A container for related coverage items. Defines <em>what</em> to measure and <em>when</em>
+to sample.</p>
+
+<pre><code>covergroup pkt_routing_cg;
+  // coverpoints and crosses go here
+endgroup</code></pre>
+
+<h3>Coverpoint</h3>
+
+<p>A single dimension of coverage. Defines the variable to observe and how to
+partition its value space into <strong>bins</strong>.</p>
+
+<pre><code>covergroup pkt_routing_cg;
+  cp_dst_channel: coverpoint pkt.dst_addr {
+    bins ch[] = {[0:3]};           // One bin per channel
+  }
+
+  cp_priority: coverpoint pkt.priority_level {
+    bins low    = {0};
+    bins medium = {1};
+    bins high   = {2};
+    bins urgent = {3};
+  }
+endgroup</code></pre>
+
+<h3>Cross coverage</h3>
+
+<p>Measures whether <em>combinations</em> of coverpoint values have been seen. This is
+where functional coverage gets really powerful.</p>
+
+<pre><code>covergroup pkt_routing_cg;
+  cp_dst: coverpoint pkt.dst_addr { bins ch[] = {[0:3]}; }
+  cp_pri: coverpoint pkt.priority_level { bins p[] = {[0:3]}; }
+
+  // Cross: have we seen EVERY combination of destination x priority?
+  // 4 channels x 4 priorities = 16 bins
+  cx_dst_pri: cross cp_dst, cp_pri;
+endgroup</code></pre>
+
+<h3>Visualization: What cross coverage measures</h3>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 400 240" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Title -->
+    <text x="200" y="18" fill="#0969da" text-anchor="middle" font-weight="700">Cross Coverage: Destination x Priority</text>
+    <!-- Column headers -->
+    <text x="170" y="40" fill="#656d76" text-anchor="middle" font-size="11">Priority</text>
+    <text x="140" y="58" fill="#1f2328" text-anchor="middle" font-weight="600">0</text>
+    <text x="200" y="58" fill="#1f2328" text-anchor="middle" font-weight="600">1</text>
+    <text x="260" y="58" fill="#1f2328" text-anchor="middle" font-weight="600">2</text>
+    <text x="320" y="58" fill="#1f2328" text-anchor="middle" font-weight="600">3</text>
+    <!-- Row headers -->
+    <text x="50" y="72" fill="#656d76" text-anchor="middle" font-size="11">Dst</text>
+    <text x="90" y="88" fill="#1f2328" font-weight="600">0</text>
+    <text x="90" y="118" fill="#1f2328" font-weight="600">1</text>
+    <text x="90" y="148" fill="#1f2328" font-weight="600">2</text>
+    <text x="90" y="178" fill="#1f2328" font-weight="600">3</text>
+    <!-- Grid cells - Row 0 -->
+    <rect x="112" y="72" width="56" height="24" rx="3" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="140" y="88" fill="#3ac16e" text-anchor="middle" font-weight="700">X</text>
+    <rect x="172" y="72" width="56" height="24" rx="3" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="200" y="88" fill="#3ac16e" text-anchor="middle" font-weight="700">X</text>
+    <rect x="232" y="72" width="56" height="24" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <rect x="292" y="72" width="56" height="24" rx="3" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="320" y="88" fill="#3ac16e" text-anchor="middle" font-weight="700">X</text>
+    <!-- Row 1 -->
+    <rect x="112" y="102" width="56" height="24" rx="3" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="140" y="118" fill="#3ac16e" text-anchor="middle" font-weight="700">X</text>
+    <rect x="172" y="102" width="56" height="24" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <rect x="232" y="102" width="56" height="24" rx="3" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="260" y="118" fill="#3ac16e" text-anchor="middle" font-weight="700">X</text>
+    <rect x="292" y="102" width="56" height="24" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <!-- Row 2 -->
+    <rect x="112" y="132" width="56" height="24" rx="3" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="140" y="148" fill="#3ac16e" text-anchor="middle" font-weight="700">X</text>
+    <rect x="172" y="132" width="56" height="24" rx="3" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="200" y="148" fill="#3ac16e" text-anchor="middle" font-weight="700">X</text>
+    <rect x="232" y="132" width="56" height="24" rx="3" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="260" y="148" fill="#3ac16e" text-anchor="middle" font-weight="700">X</text>
+    <rect x="292" y="132" width="56" height="24" rx="3" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="320" y="148" fill="#3ac16e" text-anchor="middle" font-weight="700">X</text>
+    <!-- Row 3 -->
+    <rect x="112" y="162" width="56" height="24" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <rect x="172" y="162" width="56" height="24" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <rect x="232" y="162" width="56" height="24" rx="3" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="260" y="178" fill="#3ac16e" text-anchor="middle" font-weight="700">X</text>
+    <rect x="292" y="162" width="56" height="24" rx="3" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <!-- Legend -->
+    <rect x="112" y="200" width="16" height="16" rx="2" fill="rgba(56,193,114,0.2)" stroke="#3ac16e" stroke-width="1"/>
+    <text x="134" y="213" fill="#656d76" font-size="11">= hit</text>
+    <rect x="192" y="200" width="16" height="16" rx="2" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="214" y="213" fill="#656d76" font-size="11">= gap</text>
+    <text x="290" y="213" fill="#0969da" font-weight="600">Coverage = 10/16 = 62.5%</text>
+  </svg>
+</div>
+
+<!-- Section 9.4 -->
+<h2>9.4 Sampling Strategies: When and Where to Sample</h2>
+
+<p>Coverage is only useful if you sample at the right moment. Sampling too early
+captures <em>intent</em> (what the testbench tried to do). Sampling too late might
+miss transient states.</p>
+
+<h3>Strategy 1: Sample at the monitor (recommended)</h3>
+
+<p>Sample when the monitor observes a complete transaction on the interface. This
+captures what <em>actually happened</em>, not what was intended.</p>
+
+<pre><code>// In pkt_monitor.sv:
+covergroup pkt_cov;
+  cp_src: coverpoint observed_pkt.src_addr { bins a[] = {[0:15]}; }
+  cp_dst: coverpoint observed_pkt.dst_addr { bins a[] = {[0:15]}; }
+  // ...
+endgroup
+
+virtual task collect_packet();
+  // ... reconstruct packet ...
+  if (coverage_enable) pkt_cov.sample();
+  ap.write(observed_pkt);
+endtask</code></pre>
+
+<h3>Strategy 2: Sample in a dedicated subscriber</h3>
+
+<p>Create a <code>uvm_subscriber</code> that only does coverage. This keeps the monitor
+clean and makes the coverage collector reusable.</p>
+
+<pre><code>class pkt_coverage extends uvm_subscriber #(pkt_seq_item);
+  covergroup pkt_cov with function sample(pkt_seq_item t);
+    cp_src: coverpoint t.src_addr;
+    cp_dst: coverpoint t.dst_addr;
+  endgroup
+
+  function void write(pkt_seq_item t);
+    pkt_cov.sample(t);
+  endfunction
+endclass</code></pre>
+
+<h3>Strategy 3: Sample on events</h3>
+
+<p>For state-machine coverage or timing-related scenarios, sample on specific
+events:</p>
+
+<pre><code>covergroup fsm_transitions_cg @(posedge clk);
+  cp_state: coverpoint dut.rx_state[0] {
+    bins idle_to_header = (RX_HEADER =&gt; RX_PAYLOAD);
+    bins payload_to_crc = (RX_PAYLOAD =&gt; RX_CRC);
+    bins crc_to_header  = (RX_CRC =&gt; RX_HEADER);
+  }
+endgroup</code></pre>
+
+<table>
+  <thead>
+    <tr><th>Strategy</th><th>Pros</th><th>Cons</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Monitor-based</td><td>Captures real interface activity</td><td>Mixes coverage with observation</td></tr>
+    <tr><td>Subscriber-based</td><td>Clean separation, reusable</td><td>Extra component in hierarchy</td></tr>
+    <tr><td>Event-based</td><td>Captures internal DUT state</td><td>Requires RTL signal access</td></tr>
+  </tbody>
+</table>
+
+<!-- Section 9.5 -->
+<h2>9.5 Bins: Auto, Explicit, Illegal, and Ignore</h2>
+
+<p>Bins are how you partition a coverpoint&rsquo;s value space. Choosing bins wisely is
+the difference between useful coverage and noise.</p>
+
+<h3>Auto bins</h3>
+
+<p>Let SystemVerilog create bins automatically:</p>
+
+<pre><code>cp_addr: coverpoint pkt.dst_addr;
+// Creates one bin per possible value (256 bins for 8-bit field!)
+// Usually too many -- use auto_bin_max:
+cp_addr: coverpoint pkt.dst_addr {
+  option.auto_bin_max = 16;  // Group into 16 bins
+}</code></pre>
+
+<h3>Explicit bins</h3>
+
+<p>Define exactly which values matter:</p>
+
+<pre><code>cp_payload_size: coverpoint pkt.payload.size() {
+  bins tiny   = {[1:4]};
+  bins small  = {[5:16]};
+  bins medium = {[17:64]};
+  bins large  = {[65:128]};
+  bins jumbo  = {[129:256]};
+}</code></pre>
+
+<h3>Illegal bins</h3>
+
+<p>Values that should <em>never</em> occur. If sampled, the simulator reports an error:</p>
+
+<pre><code>cp_dst: coverpoint pkt.dst_addr {
+  bins valid_channels[] = {[0:3]};
+  illegal_bins out_of_range = {[4:$]};  // Should never route here
+}</code></pre>
+
+<h3>Ignore bins</h3>
+
+<p>Values you do not care about. Excluded from coverage calculation:</p>
+
+<pre><code>cp_priority: coverpoint pkt.priority_level {
+  bins active[] = {[0:2]};
+  ignore_bins reserved = {3};  // Priority 3 is reserved, don't count it
+}</code></pre>
+
+<h3>Transition bins</h3>
+
+<p>Track sequences of values over time:</p>
+
+<pre><code>cp_priority: coverpoint pkt.priority_level {
+  bins low_to_high = (0 =&gt; 3);     // Did we go from lowest to highest?
+  bins high_to_low = (3 =&gt; 0);     // And back?
+  bins ascending   = (0 =&gt; 1 =&gt; 2 =&gt; 3);  // Gradual increase
+}</code></pre>
+
+<!-- Section 9.6 -->
+<h2>9.6 Coverage-Driven Verification Flow</h2>
+
+<p>Functional coverage is not just a metric &mdash; it drives the verification process:</p>
+
+<div class="diagram-container">
+  <img src="images/coverage-flow.svg" alt="Coverage-driven verification flow diagram">
+  <div class="diagram-caption">Coverage-driven verification: define goals, run tests, analyze gaps, iterate</div>
+</div>
+
+<h3>Practical workflow</h3>
+
+<ol>
+  <li><strong>Define goals:</strong> &ldquo;We need 100% cross coverage of dst_channel x priority&rdquo;</li>
+  <li><strong>Run regression:</strong> 100 random seeds</li>
+  <li><strong>Merge results:</strong> Combine coverage from all seeds</li>
+  <li><strong>Analyze:</strong> Discover that priority=3, dst=2 was never hit</li>
+  <li><strong>Write directed test:</strong> Force that specific combination</li>
+  <li><strong>Re-run:</strong> Verify the gap is filled</li>
+  <li><strong>Iterate</strong> until all goals are met</li>
+</ol>
+
+<!-- Section 9.7 -->
+<h2>9.7 Code Walkthrough: pkt_coverage.sv</h2>
+
+<p>Here is a comprehensive coverage collector for our packet router, built using
+the <code>uvm_subscriber</code> pattern.</p>
+
+<pre><code>//////////////////////////////////////////////////////////////////////////////
+// File: pkt_coverage.sv
+// Functional coverage collector for the packet router.
+//////////////////////////////////////////////////////////////////////////////
+
+class pkt_coverage extends uvm_subscriber #(pkt_seq_item);
+  `uvm_component_utils(pkt_coverage)
+
+  //--------------------------------------------------------------------------
+  // Transaction handle (for covergroup reference)
+  //--------------------------------------------------------------------------
+  pkt_seq_item t;
+
+  //--------------------------------------------------------------------------
+  // Covergroup: Packet-level coverage
+  //--------------------------------------------------------------------------
+  covergroup pkt_cg;
+    option.per_instance = 1;
+    option.name = "pkt_coverage";
+
+    // ---- Address coverage ----
+    cp_src_addr: coverpoint t.src_addr {
+      bins channel[] = {[0:15]};
+    }
+
+    cp_dst_addr: coverpoint t.dst_addr {
+      bins channel[] = {[0:15]};
+      illegal_bins invalid = {[16:$]};
+    }
+
+    // ---- Priority coverage ----
+    cp_priority: coverpoint t.priority_level {
+      bins low    = {0};
+      bins medium = {1};
+      bins high   = {2};
+      bins urgent = {3};
+    }
+
+    // ---- Payload size coverage ----
+    cp_payload_size: coverpoint t.payload.size() {
+      bins tiny    = {[1:4]};
+      bins small   = {[5:16]};
+      bins medium  = {[17:64]};
+      bins large   = {[65:128]};
+      bins jumbo   = {[129:256]};
+    }
+
+    // ---- CRC error injection coverage ----
+    cp_crc_error: coverpoint t.has_crc_error {
+      bins no_error = {0};
+      bins error    = {1};
+    }
+
+    // ---- Cross: Source x Destination ----
+    cx_src_dst: cross cp_src_addr, cp_dst_addr {
+      ignore_bins loopback = binsof(cp_src_addr) intersect {[0:15]}
+                       with (cp_src_addr == cp_dst_addr);
+    }
+
+    // ---- Cross: Priority x Payload Size ----
+    cx_pri_size: cross cp_priority, cp_payload_size;
+
+    // ---- Cross: Destination x CRC Error ----
+    cx_dst_crc: cross cp_dst_addr, cp_crc_error;
+
+    // ---- Cross: Destination x Priority ----
+    cx_dst_pri: cross cp_dst_addr, cp_priority;
+  endgroup
+
+  //--------------------------------------------------------------------------
+  // Covergroup: Packet sequencing coverage (transition bins)
+  //--------------------------------------------------------------------------
+  covergroup pkt_sequence_cg;
+    option.per_instance = 1;
+
+    cp_pri_transitions: coverpoint t.priority_level {
+      bins low_to_urgent = (0 =&gt; 3);
+      bins urgent_to_low = (3 =&gt; 0);
+      bins increasing    = (0 =&gt; 1 =&gt; 2 =&gt; 3);
+      bins decreasing    = (3 =&gt; 2 =&gt; 1 =&gt; 0);
+    }
+
+    cp_size_transitions: coverpoint t.payload.size() {
+      bins small_to_large = ({[1:16]} =&gt; {[129:256]});
+      bins large_to_small = ({[129:256]} =&gt; {[1:16]});
+    }
+  endgroup
+
+  //--------------------------------------------------------------------------
+  // Constructor
+  //--------------------------------------------------------------------------
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+    pkt_cg = new();
+    pkt_sequence_cg = new();
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // write() -- Called by analysis port for every observed transaction
+  //--------------------------------------------------------------------------
+  function void write(pkt_seq_item txn);
+    t = txn;
+    pkt_cg.sample();
+    pkt_sequence_cg.sample();
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // Report Phase -- Print coverage summary
+  //--------------------------------------------------------------------------
+  function void report_phase(uvm_phase phase);
+    super.report_phase(phase);
+
+    `uvm_info("COV", $sformatf({"\n",
+      "============================================\n",
+      "  FUNCTIONAL COVERAGE SUMMARY\n",
+      "============================================\n",
+      "  Packet coverage:       %5.1f%%\n",
+      "    Source address:       %5.1f%%\n",
+      "    Destination address:  %5.1f%%\n",
+      "    Priority:            %5.1f%%\n",
+      "    Payload size:        %5.1f%%\n",
+      "    CRC error:           %5.1f%%\n",
+      "    Src x Dst cross:     %5.1f%%\n",
+      "    Pri x Size cross:    %5.1f%%\n",
+      "  Sequence coverage:     %5.1f%%\n",
+      "============================================"},
+      pkt_cg.get_coverage(),
+      pkt_cg.cp_src_addr.get_coverage(),
+      pkt_cg.cp_dst_addr.get_coverage(),
+      pkt_cg.cp_priority.get_coverage(),
+      pkt_cg.cp_payload_size.get_coverage(),
+      pkt_cg.cp_crc_error.get_coverage(),
+      pkt_cg.cx_src_dst.get_coverage(),
+      pkt_cg.cx_pri_size.get_coverage(),
+      pkt_sequence_cg.get_coverage()), UVM_LOW)
+  endfunction
+endclass</code></pre>
+
+<!-- Section 9.8 -->
+<h2>9.8 Integrating Coverage into the UVM Subscriber Pattern</h2>
+
+<p>The architecture for our packet router environment:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 500 180" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow9d" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- Monitors -->
+    <rect x="10" y="10" width="100" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="60" y="30" fill="#1f2328" text-anchor="middle">Monitor ch0</text>
+    <rect x="10" y="50" width="100" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="60" y="70" fill="#1f2328" text-anchor="middle">Monitor ch1</text>
+    <rect x="10" y="90" width="100" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="60" y="110" fill="#1f2328" text-anchor="middle">Monitor ch2</text>
+    <rect x="10" y="130" width="100" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="60" y="150" fill="#1f2328" text-anchor="middle">Monitor ch3</text>
+    <!-- Arrows -->
+    <line x1="110" y1="25" x2="210" y2="70" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow9d)"/>
+    <line x1="110" y1="65" x2="210" y2="75" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow9d)"/>
+    <line x1="110" y1="105" x2="210" y2="85" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow9d)"/>
+    <line x1="110" y1="145" x2="210" y2="95" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow9d)"/>
+    <text x="160" y="55" fill="#656d76" text-anchor="middle" font-size="10">ap</text>
+    <!-- Coverage subscriber -->
+    <rect x="214" y="20" width="260" height="130" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="344" y="44" fill="#0969da" text-anchor="middle" font-weight="700">pkt_coverage</text>
+    <text x="344" y="62" fill="#656d76" text-anchor="middle" font-size="11">(uvm_subscriber)</text>
+    <rect x="234" y="80" width="220" height="50" rx="4" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1"/>
+    <text x="254" y="98" fill="#1f2328" font-size="11">write(txn) {</text>
+    <text x="270" y="114" fill="#1f2328" font-size="11">t = txn; cg.sample();</text>
+    <text x="254" y="126" fill="#1f2328" font-size="11">}</text>
+  </svg>
+</div>
+
+<p>All channel monitors connect to the same coverage subscriber. The subscriber
+collects aggregate coverage across all channels. This is typically what you
+want &mdash; you care about the total scenario space, not per-channel coverage.</p>
+
+<p>If you need <strong>per-channel coverage</strong>, create one coverage subscriber per agent:</p>
+
+<pre><code>// In environment build_phase:
+m_coverage = new[m_cfg.num_channels];
+foreach (m_coverage[i])
+  m_coverage[i] = pkt_coverage::type_id::create(
+    $sformatf("coverage[%0d]", i), this);
+
+// In connect_phase:
+foreach (m_pkt_agents[i])
+  m_pkt_agents[i].ap.connect(m_coverage[i].analysis_export);</code></pre>
+
+<!-- Section 9.9 - Exercise 1 -->
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise 1: Write a Covergroup for Packet Routing Patterns</div>
+  <div class="exercise-content">
+    <p><strong>Your task:</strong> Create a covergroup that tracks which routing patterns have been
+    exercised. Specifically:</p>
+
+    <ol>
+      <li>Cover all possible source-channel to destination-channel pairs (4x4 = 16)</li>
+      <li>Cover the routing mode (round-robin vs priority)</li>
+      <li>Cross the routing mode with destination channel</li>
+    </ol>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+        <pre><code>covergroup routing_pattern_cg with function sample(
+  int src_ch, int dst_ch, int route_mode
+);
+  option.per_instance = 1;
+
+  cp_src_ch: coverpoint src_ch {
+    bins ch[] = {[0:3]};
+  }
+
+  cp_dst_ch: coverpoint dst_ch {
+    bins ch[] = {[0:3]};
+  }
+
+  cp_route_mode: coverpoint route_mode {
+    bins round_robin = {0};
+    bins priority    = {1};
+    bins hash_based  = {2};
+  }
+
+  // All source-destination channel pairs
+  cx_routing_path: cross cp_src_ch, cp_dst_ch;
+
+  // Routing mode x destination (each mode exercises each channel?)
+  cx_mode_dst: cross cp_route_mode, cp_dst_ch;
+
+  // Full cross: mode x src x dst (intensive but thorough)
+  cx_full: cross cp_route_mode, cp_src_ch, cp_dst_ch;
+endgroup</code></pre>
+
+        <p><strong>Usage in a subscriber:</strong></p>
+
+        <pre><code>function void write(pkt_seq_item t);
+  int src_ch = t.src_addr % 4;
+  int dst_ch = t.dst_addr % 4;
+  routing_pattern_cg.sample(src_ch, dst_ch, current_routing_mode);
+endfunction</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 9.10 - Exercise 2 -->
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise 2: Add Cross Coverage Between Channel and Priority</div>
+  <div class="exercise-content">
+    <p><strong>Your task:</strong> Add cross coverage to the existing <code>pkt_coverage</code> class that
+    measures whether all (destination channel, priority, packet size category)
+    combinations have been seen. This is a three-way cross.</p>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+        <pre><code>// Add to the pkt_cg covergroup:
+
+// Three-way cross: destination x priority x size
+// This ensures every priority level has been tested with every
+// size category on every destination channel.
+// Total bins: 16 destinations x 4 priorities x 5 sizes = 320
+cx_dst_pri_size: cross cp_dst_addr, cp_priority, cp_payload_size {
+  // Optionally limit to valid channels only:
+  bins valid_combos = binsof(cp_dst_addr) intersect {[0:3]};
+}</code></pre>
+
+        <div class="pitfall-section">
+          <div class="pitfall-header">&#9888;&#65039; Common Pitfall</div>
+          <div class="pitfall-content">
+            <p>Three-way crosses can create enormous bin counts. A 16x4x5
+            cross has 320 bins. If you have 16 source addresses too, a four-way cross
+            would have 5120 bins. Be strategic about which crosses matter for your
+            verification plan.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 9.11 -->
+<h2>9.11 Debugging Scenario: &ldquo;Coverage Stays at 0% Despite Running Tests&rdquo;</h2>
+
+<p>You added a covergroup, ran a test, packets flow through the DUT, but
+<code>get_coverage()</code> returns 0.0%.</p>
+
+<h3>Debugging checklist</h3>
+
+<p><strong>Step 1: Is <code>sample()</code> being called?</strong></p>
+
+<p>Add a print statement right before <code>sample()</code>:</p>
+
+<pre><code>function void write(pkt_seq_item txn);
+  t = txn;
+  `uvm_info("COV", "About to sample", UVM_HIGH)  // &lt;-- add this
+  pkt_cg.sample();
+endfunction</code></pre>
+
+<p>If you never see this message, the subscriber&rsquo;s <code>write()</code> is never called.
+Go back to Lesson 7 and debug the TLM connection.</p>
+
+<p><strong>Step 2: Is the covergroup created?</strong></p>
+
+<p>The covergroup must be instantiated in the constructor:</p>
+
+<pre><code>function new(string name, uvm_component parent);
+  super.new(name, parent);
+  pkt_cg = new();          // &lt;-- MUST be here
+endfunction</code></pre>
+
+<p>If you forget <code>pkt_cg = new()</code>, sampling a null covergroup does nothing
+(or crashes, depending on the simulator).</p>
+
+<p><strong>Step 3: Are the coverpoint expressions valid?</strong></p>
+
+<p>If <code>t</code> is null when <code>sample()</code> is called, coverpoint expressions like
+<code>t.dst_addr</code> will fail silently or return 0. Make sure you assign the
+transaction handle <em>before</em> sampling:</p>
+
+<pre><code>t = txn;         // Assign first
+pkt_cg.sample(); // Then sample</code></pre>
+
+<p><strong>Step 4: Are the bins defined correctly?</strong></p>
+
+<p>If no bin matches the sampled value, no bin gets hit. Example:</p>
+
+<pre><code>cp_dst: coverpoint t.dst_addr {
+  bins valid[] = {[0:3]};   // Only covers 0-3
+}
+// If dst_addr is 5, no bin matches. Coverage for this coverpoint = 0%</code></pre>
+
+<p><strong>Step 5: Is <code>option.per_instance = 1</code> causing confusion?</strong></p>
+
+<p>With <code>per_instance = 1</code>, each instance has its own coverage. If you check
+the <em>type</em> coverage instead of the <em>instance</em> coverage, you might see 0%.
+Use <code>$get_coverage()</code> for type-level or <code>cg_inst.get_coverage()</code> for
+instance-level.</p>
+
+<p><strong>Step 6: Is coverage being merged correctly?</strong></p>
+
+<p>If you run multiple tests and merge coverage databases, make sure the
+covergroup names match across runs. Different names = separate coverage.</p>
+
+<!-- Section 9.12 -->
+<h2>9.12 Common Misunderstandings</h2>
+
+<h3>Sampling timing</h3>
+
+<p>Coverage is sampled at the <em>moment</em> <code>sample()</code> is called. If you sample before the transaction
+fields are fully populated, you will cover wrong values.</p>
+
+<pre><code>// WRONG: sampling before fields are set
+pkt_cg.sample();
+t = txn;           // Too late!
+
+// CORRECT: set fields first, then sample
+t = txn;
+pkt_cg.sample();</code></pre>
+
+<h3>Coverage merge across tests</h3>
+
+<p>Each simulation run produces a coverage database. To get overall coverage,
+you must <strong>merge</strong> these databases. Key considerations:</p>
+
+<ul>
+  <li>Covergroup names must be identical across runs</li>
+  <li><code>option.per_instance = 1</code> keeps instances separate (useful for per-channel)</li>
+  <li><code>option.per_instance = 0</code> merges all instances (useful for aggregate)</li>
+  <li>Most simulators provide a merge command (e.g., <code>urg -merge</code> for VCS,
+  <code>vcover merge</code> for Questa)</li>
+</ul>
+
+<h3>Coverage goal != 100%</h3>
+
+<p>Not every coverpoint needs 100%. Some combinations may be impossible
+or irrelevant. Set realistic goals:</p>
+
+<pre><code>covergroup pkt_cg;
+  option.goal = 95;  // Global goal: 95%
+
+  cp_dst: coverpoint t.dst_addr {
+    option.goal = 100;  // This specific coverpoint: 100%
+  }
+
+  cx_src_dst: cross cp_src, cp_dst {
+    option.goal = 90;   // Cross: 90% (some combos may be rare)
+  }
+endgroup</code></pre>
+
+<h3>Functional coverage is only as good as your verification plan</h3>
+
+<p>If your coverpoints do not capture the design&rsquo;s critical scenarios, hitting
+100% coverage is meaningless. The verification plan (the document that
+lists what to verify) drives the covergroup design, not the other way around.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 150" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Plan Entry -->
+    <rect x="10" y="5" width="540" height="60" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="30" y="24" fill="#0969da" font-weight="700">Verification Plan Entry:</text>
+    <text x="30" y="42" fill="#1f2328" font-size="11">"Verify that priority inversion is handled correctly when</text>
+    <text x="36" y="56" fill="#1f2328" font-size="11">a high-priority packet arrives while a low-priority packet is mid-transfer."</text>
+    <!-- Arrow -->
+    <line x1="280" y1="65" x2="280" y2="82" stroke="#0969da" stroke-width="1.5"/>
+    <polygon points="276,82 280,90 284,82" fill="#0969da"/>
+    <!-- Coverpoint -->
+    <rect x="10" y="92" width="540" height="50" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="30" y="112" fill="#0969da" font-weight="700">Corresponding coverpoint:</text>
+    <text x="30" y="130" fill="#1f2328" font-size="11">cp_priority_inversion: bins inversion = {'{0,3}, '{1,3}, '{0,2}};</text>
+  </svg>
+</div>
+
+<!-- Section 9.13 - Checkpoint Quiz -->
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> What is the difference between <code>option.per_instance = 1</code> and
+    <code>option.per_instance = 0</code>?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> <code>per_instance = 1</code> enables coverage; <code>per_instance = 0</code> disables it</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> <code>per_instance = 1</code> tracks coverage independently per instance; <code>per_instance = 0</code> (default) merges all instances into a shared number</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> They control how many times <code>sample()</code> can be called</div>
+    </div>
+    <div class="quiz-explanation">
+      With <code>per_instance = 1</code>, each covergroup instance maintains its own coverage
+      data independently. With <code>per_instance = 0</code> (default), all instances contribute
+      to a single, shared coverage number. Use <code>per_instance = 0</code> for aggregate coverage
+      across all channels, and <code>per_instance = 1</code> for per-channel results.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> You have a coverpoint with 4 bins, but <code>get_coverage()</code> returns 75%.
+    What does this mean?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="true"><span class="option-letter">a</span> Three out of four bins have been hit at least once; one bin has never been sampled with a matching value</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> Each bin has been hit 75% of the expected number of times</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> 75% of transactions matched a bin</div>
+    </div>
+    <div class="quiz-explanation">
+      Three out of four bins have been hit at least once. Coverage is calculated as:
+      <code>(number of hit bins / total number of bins) * 100%</code>. To reach 100%, you need at least
+      one sample that falls into the unhit bin.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> Why should you sample coverage at the <em>monitor</em> (observation point)
+    rather than at the <em>sequence</em> (stimulus generation point)?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Sequences do not have access to covergroups</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> The monitor captures what actually happened on the interface, which may differ from what the sequence intended</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Sampling at the sequence is slower in simulation</div>
+    </div>
+    <div class="quiz-explanation">
+      The monitor captures what <em>actually happened</em> on the interface, while the
+      sequence captures what was <em>intended</em>. They can differ: the DUT might modify packets,
+      the driver might drop packets due to backpressure, or the DUT might generate packets
+      autonomously. Sampling at the monitor ensures your coverage reflects reality, not intent.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> What is an <code>illegal_bin</code> and when should you use one?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> A bin that is excluded from the coverage percentage</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> A bin that should never be hit; if sampled, the simulator reports an error, indicating a protocol violation or DUT bug</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> A bin used for error injection testing</div>
+    </div>
+    <div class="quiz-explanation">
+      An <code>illegal_bin</code> is a bin that should <em>never</em> be hit. If a sample falls into
+      an illegal bin, the simulator reports an error, alerting you to a bug. For example,
+      if the router only has 4 channels, <code>dst_addr</code> values of 4 or above at the output
+      would be illegal. Illegal bins are not counted toward the coverage goal.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> Your three-way cross has 500 bins. After running regression, 480 bins
+    are hit. How do you identify and fill the remaining 20?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Run more random seeds until they are eventually hit</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> Generate a detailed coverage report to identify unhit bins, determine if they are unreachable (convert to ignore_bins) or need directed tests</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Lower the coverage goal to 96% so the current results pass</div>
+    </div>
+    <div class="quiz-explanation">
+      <ol>
+        <li>Generate a coverage report that lists unhit bins (e.g., <code>urg -detail</code> for VCS)</li>
+        <li>Examine the unhit combinations: are they unreachable (convert to <code>ignore_bins</code>),
+        rare (need directed tests), or represent a missing scenario?</li>
+        <li>For reachable gaps, write directed sequences that force the specific combination</li>
+        <li>Alternatively, run more random seeds if the missing bins are statistically rare but reachable</li>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<!-- Section 9.14 -->
+<h2>9.14 Next-Step Extension</h2>
+
+<ol>
+  <li><strong>Coverage callbacks:</strong> Use <code>uvm_reg_cbs</code> to sample coverage every time
+  a register is accessed via the RAL model. This tracks which register
+  fields and access patterns have been exercised.</li>
+  <li><strong>Assertion-based coverage:</strong> Use <code>cover property</code> in SVA to measure
+  whether specific protocol sequences occurred (e.g., back-to-back packets,
+  maximum-length burst).</li>
+  <li><strong>Coverage-driven generation:</strong> Build a feedback loop where the sequence
+  reads coverage results and biases stimulus toward uncovered bins. This
+  is the holy grail of constrained-random verification.</li>
+</ol>
+
+<blockquote>
+  <p><strong>Coming up in Lesson 10:</strong> Virtual sequences and multi-agent coordination &mdash;
+  the final piece needed to orchestrate complex, system-level test scenarios
+  across the entire multichannel packet router.</p>
+</blockquote>
+
+<!-- Bottom nav -->
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-8" onclick="UVMTutorial.navigateToLesson(8);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn" href="#lesson-10" onclick="UVMTutorial.navigateToLesson(10);return false">Next &rarr;</a>
+</div>

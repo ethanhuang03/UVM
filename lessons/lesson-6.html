@@ -1,0 +1,930 @@
+<!-- Lesson 6 content -->
+<h1>Lesson 6: Sequences &mdash; Orchestrating Stimulus Like a Pro</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 45-60 minutes</span>
+  <span><strong>Prerequisites:</strong> Lessons 1-5 (Agents, Drivers, Monitors, Sequencers)</span>
+</div>
+
+<blockquote>
+  <p><strong>Where we are:</strong> You have agents, drivers, monitors, and a sequencer. Now it is
+  time to master the component that actually <em>decides what stimulus to generate</em>.
+  Sequences are where your verification intent lives. A well-designed sequence
+  library is the difference between a testbench that &ldquo;sort of works&rdquo; and one that
+  systematically finds bugs.</p>
+</blockquote>
+
+<!-- Section 6.1 -->
+<h2>6.1 What Is a Sequence?</h2>
+
+<p>A <strong>sequence</strong> is a procedural object that generates a stream of transactions
+(sequence items) and feeds them to a sequencer, which in turn hands them to a
+driver. Think of it like a screenplay: the sequence <em>describes</em> what should
+happen; the driver <em>performs</em> it on the DUT&rsquo;s interface.</p>
+
+<div class="diagram-container">
+  <img src="images/driver-monitor-flow.svg" alt="Sequence to Sequencer to Driver flow">
+  <div class="diagram-caption">Sequence &rarr; Sequencer &rarr; Driver &rarr; DUT data flow</div>
+</div>
+
+<p>Key distinction: a sequence is a <strong>uvm_object</strong>, not a <strong>uvm_component</strong>. It
+does not live permanently in the testbench hierarchy. It is created, it runs,
+and it finishes. Multiple sequences can run on the same sequencer concurrently.</p>
+
+<!-- Section 6.2 -->
+<h2>6.2 The Sequence Lifecycle</h2>
+
+<p>Every sequence goes through a well-defined lifecycle. Understanding this is
+critical for debugging and for writing advanced sequences.</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 520 420" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow6a" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- create -->
+    <rect x="30" y="10" width="180" height="36" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="120" y="33" fill="#1f2328" text-anchor="middle" font-weight="600">create()</text>
+    <text x="230" y="33" fill="#656d76" text-anchor="start">Allocate the object (factory)</text>
+    <line x1="120" y1="46" x2="120" y2="66" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6a)"/>
+    <!-- start -->
+    <rect x="30" y="70" width="180" height="36" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="120" y="93" fill="#1f2328" text-anchor="middle" font-weight="600">start(seqr)</text>
+    <text x="230" y="93" fill="#656d76" text-anchor="start">Attach to sequencer, begin</text>
+    <line x1="120" y1="106" x2="120" y2="126" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6a)"/>
+    <!-- pre_body -->
+    <rect x="30" y="130" width="180" height="36" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="120" y="153" fill="#1f2328" text-anchor="middle">pre_body()</text>
+    <text x="230" y="153" fill="#656d76" text-anchor="start">Hook: setup before body()</text>
+    <line x1="120" y1="166" x2="120" y2="186" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6a)"/>
+    <!-- body -->
+    <rect x="30" y="190" width="180" height="44" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="2"/>
+    <text x="120" y="217" fill="#0969da" text-anchor="middle" font-weight="700">body()</text>
+    <text x="230" y="212" fill="#0969da" text-anchor="start" font-weight="600">YOUR STIMULUS CODE</text>
+    <text x="230" y="228" fill="#0969da" text-anchor="start" font-weight="600">LIVES HERE</text>
+    <line x1="120" y1="234" x2="120" y2="254" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6a)"/>
+    <!-- post_body -->
+    <rect x="30" y="258" width="180" height="36" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="120" y="281" fill="#1f2328" text-anchor="middle">post_body()</text>
+    <text x="230" y="281" fill="#656d76" text-anchor="start">Hook: cleanup after body()</text>
+    <line x1="120" y1="294" x2="120" y2="314" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6a)"/>
+    <!-- finish -->
+    <rect x="30" y="318" width="180" height="36" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="120" y="341" fill="#1f2328" text-anchor="middle">finish</text>
+    <text x="230" y="341" fill="#656d76" text-anchor="start">Garbage-collected</text>
+  </svg>
+</div>
+
+<h3>The body() task</h3>
+
+<p>This is where you do the real work. Inside <code>body()</code>, you typically:</p>
+
+<ol>
+  <li>Create a sequence item</li>
+  <li>Call <code>start_item(item)</code> &mdash; request permission from the sequencer</li>
+  <li>Randomize the item (with optional constraints)</li>
+  <li>Call <code>finish_item(item)</code> &mdash; hand the item to the driver</li>
+</ol>
+
+<pre><code>virtual task body();
+  pkt_seq_item pkt;
+
+  pkt = pkt_seq_item::type_id::create("pkt");
+
+  start_item(pkt);                      // Block until sequencer grants access
+  if (!pkt.randomize() with {
+    dst_addr inside {[0:3]};            // Inline constraint
+  }) begin
+    `uvm_fatal("SEQ", "Randomization failed!")
+  end
+  finish_item(pkt);                     // Hand to driver, block until driver calls item_done()
+endtask</code></pre>
+
+<h3>The handshake in detail</h3>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 640 360" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow6b" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+      <marker id="arrow6bR" markerWidth="8" markerHeight="6" refX="0" refY="3" orient="auto"><path d="M8,0 L0,3 L8,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- Column headers -->
+    <rect x="50" y="10" width="120" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="110" y="30" fill="#1f2328" text-anchor="middle" font-weight="600">Sequence</text>
+    <rect x="250" y="10" width="120" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="310" y="30" fill="#1f2328" text-anchor="middle" font-weight="600">Sequencer</text>
+    <rect x="460" y="10" width="120" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="520" y="30" fill="#1f2328" text-anchor="middle" font-weight="600">Driver</text>
+    <!-- Vertical lifelines -->
+    <line x1="110" y1="40" x2="110" y2="340" stroke="#d0d7de" stroke-width="1" stroke-dasharray="4,3"/>
+    <line x1="310" y1="40" x2="310" y2="340" stroke="#d0d7de" stroke-width="1" stroke-dasharray="4,3"/>
+    <line x1="520" y1="40" x2="520" y2="340" stroke="#d0d7de" stroke-width="1" stroke-dasharray="4,3"/>
+    <!-- start_item -->
+    <line x1="115" y1="70" x2="305" y2="70" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6b)"/>
+    <text x="210" y="64" fill="#1f2328" text-anchor="middle" font-size="11">start_item()</text>
+    <text x="150" y="90" fill="#656d76" font-size="10">blocks until grant</text>
+    <!-- grant -->
+    <line x1="305" y1="110" x2="115" y2="110" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6bR)"/>
+    <text x="210" y="104" fill="#1f2328" text-anchor="middle" font-size="11">grant</text>
+    <!-- randomize -->
+    <rect x="60" y="130" width="100" height="28" rx="4" fill="#ddf4ff" stroke="#0969da" stroke-width="1" stroke-dasharray="4,2"/>
+    <text x="110" y="149" fill="#0969da" text-anchor="middle" font-size="10">randomize item</text>
+    <!-- finish_item -->
+    <line x1="115" y1="180" x2="305" y2="180" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6b)"/>
+    <text x="210" y="174" fill="#1f2328" text-anchor="middle" font-size="11">finish_item()</text>
+    <!-- get_next_item -->
+    <line x1="315" y1="200" x2="515" y2="200" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6b)"/>
+    <text x="415" y="194" fill="#1f2328" text-anchor="middle" font-size="11">get_next_item()</text>
+    <!-- drive_packet -->
+    <rect x="470" y="220" width="100" height="28" rx="4" fill="#ddf4ff" stroke="#0969da" stroke-width="1" stroke-dasharray="4,2"/>
+    <text x="520" y="239" fill="#0969da" text-anchor="middle" font-size="10">drive packet</text>
+    <!-- item_done -->
+    <line x1="515" y1="270" x2="315" y2="270" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6bR)"/>
+    <text x="415" y="264" fill="#1f2328" text-anchor="middle" font-size="11">item_done()</text>
+    <!-- return -->
+    <line x1="305" y1="300" x2="115" y2="300" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6bR)"/>
+    <text x="210" y="294" fill="#1f2328" text-anchor="middle" font-size="11">return</text>
+    <text x="150" y="320" fill="#656d76" font-size="10">blocks until driver done</text>
+  </svg>
+</div>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall</div>
+  <div class="pitfall-content">
+    <p>A very common mistake is randomizing the item <em>before</em>
+    <code>start_item()</code>. This works but means the randomization happens before the
+    sequencer grants access, which can cause timing issues if your constraints
+    depend on DUT state at the moment of driving. Always randomize between
+    <code>start_item()</code> and <code>finish_item()</code>.</p>
+  </div>
+</div>
+
+<!-- Section 6.3 -->
+<h2>6.3 Simple Sequences</h2>
+
+<p>Let us build up from the simplest possible sequence to more complex ones,
+all targeting our multichannel packet router.</p>
+
+<h3>A single-packet sequence</h3>
+
+<pre><code>class pkt_single_seq extends uvm_sequence #(pkt_seq_item);
+  `uvm_object_utils(pkt_single_seq)
+
+  function new(string name = "pkt_single_seq");
+    super.new(name);
+  endfunction
+
+  virtual task body();
+    pkt_seq_item pkt;
+    pkt = pkt_seq_item::type_id::create("pkt");
+
+    start_item(pkt);
+    if (!pkt.randomize()) `uvm_fatal("SEQ", "Randomize failed")
+    finish_item(pkt);
+
+    `uvm_info("SEQ", {"Sent: ", pkt.convert2string()}, UVM_MEDIUM)
+  endtask
+endclass</code></pre>
+
+<h3>A multi-packet sequence (N packets)</h3>
+
+<pre><code>class pkt_burst_seq extends uvm_sequence #(pkt_seq_item);
+  `uvm_object_utils(pkt_burst_seq)
+
+  rand int unsigned num_pkts;
+  constraint c_num_pkts { num_pkts inside {[5:20]}; }
+
+  function new(string name = "pkt_burst_seq");
+    super.new(name);
+  endfunction
+
+  virtual task body();
+    pkt_seq_item pkt;
+
+    `uvm_info("SEQ", $sformatf("Starting burst: %0d packets", num_pkts), UVM_MEDIUM)
+
+    for (int i = 0; i &lt; num_pkts; i++) begin
+      pkt = pkt_seq_item::type_id::create($sformatf("pkt[%0d]", i));
+      start_item(pkt);
+      if (!pkt.randomize()) `uvm_fatal("SEQ", "Randomize failed")
+      finish_item(pkt);
+    end
+
+    `uvm_info("SEQ", "Burst complete", UVM_MEDIUM)
+  endtask
+endclass</code></pre>
+
+<!-- Section 6.4 -->
+<h2>6.4 Complex Sequences: Building on Simpler Ones</h2>
+
+<p>One of the most powerful patterns in UVM is <strong>sequence composition</strong>: a complex
+sequence that starts simpler sub-sequences. This is how you build a hierarchy of
+reusable stimulus.</p>
+
+<pre><code>class pkt_stress_seq extends uvm_sequence #(pkt_seq_item);
+  `uvm_object_utils(pkt_stress_seq)
+
+  function new(string name = "pkt_stress_seq");
+    super.new(name);
+  endfunction
+
+  virtual task body();
+    pkt_burst_seq  burst;
+    pkt_single_seq single;
+
+    // Phase 1: Send a burst of normal traffic
+    burst = pkt_burst_seq::type_id::create("burst");
+    burst.start(m_sequencer);   // Run the sub-sequence on our same sequencer
+
+    // Phase 2: Send a single high-priority packet
+    single = pkt_single_seq::type_id::create("single");
+    single.start(m_sequencer);
+
+    // Phase 3: Send another burst
+    burst = pkt_burst_seq::type_id::create("burst2");
+    burst.start(m_sequencer);
+  endtask
+endclass</code></pre>
+
+<blockquote>
+  <p><strong>KEY INSIGHT:</strong> When you call <code>sub_seq.start(m_sequencer)</code>, the sub-sequence
+  runs on the <em>same</em> sequencer as the parent. The parent blocks until the
+  sub-sequence finishes. This is sequential composition. For parallel composition,
+  use <code>fork...join</code>.</p>
+</blockquote>
+
+<!-- Section 6.5 -->
+<h2>6.5 Sequence Layering: Base &rarr; Protocol &rarr; Scenario &rarr; Test</h2>
+
+<p>Professional testbenches organize sequences into layers. Each layer adds
+specialization:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 560 320" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <!-- Test Layer -->
+    <rect x="20" y="10" width="520" height="65" rx="6" fill="rgba(88,166,255,0.15)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="40" y="32" fill="#0969da" font-weight="700" font-size="13">TEST LAYER</text>
+    <text x="40" y="48" fill="#1f2328" font-size="11">test_full_routing_seq</text>
+    <text x="40" y="64" fill="#656d76" font-size="10">"Configure all channels, blast traffic, check results"</text>
+    <!-- Scenario Layer -->
+    <rect x="20" y="85" width="520" height="65" rx="6" fill="rgba(88,166,255,0.10)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="40" y="107" fill="#0969da" font-weight="700" font-size="13">SCENARIO LAYER</text>
+    <text x="40" y="123" fill="#1f2328" font-size="11">congestion_seq, priority_inversion_seq, error_inject_seq</text>
+    <text x="40" y="139" fill="#656d76" font-size="10">"Interesting traffic patterns"</text>
+    <!-- Protocol Layer -->
+    <rect x="20" y="160" width="520" height="65" rx="6" fill="rgba(88,166,255,0.07)" stroke="#0969da" stroke-width="1.5"/>
+    <text x="40" y="182" fill="#0969da" font-weight="700" font-size="13">PROTOCOL LAYER</text>
+    <text x="40" y="198" fill="#1f2328" font-size="11">pkt_burst_seq, pkt_directed_seq, pkt_sweep_seq</text>
+    <text x="40" y="214" fill="#656d76" font-size="10">"Correct protocol-level stimulus"</text>
+    <!-- Base Layer -->
+    <rect x="20" y="235" width="520" height="65" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="40" y="257" fill="#0969da" font-weight="700" font-size="13">BASE LAYER</text>
+    <text x="40" y="273" fill="#1f2328" font-size="11">pkt_base_seq</text>
+    <text x="40" y="289" fill="#656d76" font-size="10">"Common infrastructure, utility methods"</text>
+  </svg>
+</div>
+
+<h3>Base sequence pattern</h3>
+
+<pre><code>class pkt_base_seq extends uvm_sequence #(pkt_seq_item);
+  `uvm_object_utils(pkt_base_seq)
+
+  // Configuration handle -- sequences often need config info
+  pkt_router_env_cfg  m_cfg;
+
+  function new(string name = "pkt_base_seq");
+    super.new(name);
+  endfunction
+
+  // Grab the config from the sequencer's context
+  virtual task pre_body();
+    if (!uvm_config_db#(pkt_router_env_cfg)::get(
+        m_sequencer, "", "env_cfg", m_cfg)) begin
+      `uvm_fatal("SEQ", "Could not find env_cfg in config_db")
+    end
+  endtask
+
+  // Utility: send one packet with specific src/dst
+  virtual task send_packet(bit [7:0] src, bit [7:0] dst,
+                           bit [1:0] pri = 0);
+    pkt_seq_item pkt;
+    pkt = pkt_seq_item::type_id::create("pkt");
+    start_item(pkt);
+    if (!pkt.randomize() with {
+      src_addr == src;
+      dst_addr == dst;
+      priority_level == pri;
+    }) `uvm_fatal("SEQ", "Randomize failed")
+    finish_item(pkt);
+  endtask
+endclass</code></pre>
+
+<p>Then a protocol-layer sequence extends the base:</p>
+
+<pre><code>class pkt_sweep_all_channels_seq extends pkt_base_seq;
+  `uvm_object_utils(pkt_sweep_all_channels_seq)
+
+  function new(string name = "pkt_sweep_all_channels_seq");
+    super.new(name);
+  endfunction
+
+  virtual task body();
+    // Send one packet to each destination channel
+    for (int dst = 0; dst &lt; m_cfg.num_channels; dst++) begin
+      send_packet(.src(0), .dst(dst));
+    end
+  endtask
+endclass</code></pre>
+
+<!-- Section 6.6 -->
+<h2>6.6 starting_phase and Objections in Sequences</h2>
+
+<p>In UVM, the simulation must know when all stimulus has been generated so it can
+end gracefully. This is done through the <strong>objection mechanism</strong>.</p>
+
+<h3>The problem</h3>
+
+<p>If no one raises an objection during <code>run_phase</code>, the phase ends immediately
+and your sequences never run.</p>
+
+<h3>The solution: raise/drop objection in the sequence</h3>
+
+<pre><code>class pkt_test_seq extends pkt_base_seq;
+  `uvm_object_utils(pkt_test_seq)
+
+  function new(string name = "pkt_test_seq");
+    super.new(name);
+  endfunction
+
+  virtual task body();
+    // Raise objection: "I am not done yet, do not end simulation"
+    if (starting_phase != null)
+      starting_phase.raise_objection(this);
+
+    // --- Generate stimulus ---
+    repeat (100) begin
+      send_packet(.src($urandom_range(0, 15)),
+                  .dst($urandom_range(0, 15)));
+    end
+
+    // Drop objection: "I am done, simulation can proceed to end"
+    if (starting_phase != null)
+      starting_phase.drop_objection(this);
+  endtask
+endclass</code></pre>
+
+<div class="pitfall-section">
+  <div class="pitfall-header">&#9888;&#65039; Common Pitfall</div>
+  <div class="pitfall-content">
+    <p>The <code>starting_phase</code> handle is only set when the sequence is
+    started as a <strong>default sequence</strong> on a sequencer via
+    <code>uvm_config_db#(uvm_object_wrapper)::set(...)</code>. If you start the sequence
+    manually with <code>seq.start(seqr)</code>, <code>starting_phase</code> will be <code>null</code>. Always
+    check before using it.</p>
+  </div>
+</div>
+
+<h3>Where to raise objections: sequence vs test</h3>
+
+<table>
+  <thead>
+    <tr><th>Approach</th><th>Pros</th><th>Cons</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>In the sequence</td><td>Sequence is self-contained, reusable</td><td>Sequence must know about phases</td></tr>
+    <tr><td>In the test</td><td>Clean separation of concerns</td><td>Test must track all sequences</td></tr>
+  </tbody>
+</table>
+
+<p>Most teams put objections in the <strong>test</strong> and keep sequences phase-unaware.</p>
+
+<!-- Section 6.7 -->
+<h2>6.7 Sequence Library Pattern</h2>
+
+<p>For regression testing, you want to randomly select which sequences run. The
+UVM <strong>sequence library</strong> pattern makes this easy:</p>
+
+<pre><code>class pkt_seq_lib extends uvm_sequence_library #(pkt_seq_item);
+  `uvm_object_utils(pkt_seq_lib)
+  `uvm_sequence_library_utils(pkt_seq_lib)
+
+  function new(string name = "pkt_seq_lib");
+    super.new(name);
+    init_sequence_library();
+  endfunction
+endclass
+
+// Register sequences with the library:
+class pkt_burst_seq extends uvm_sequence #(pkt_seq_item);
+  `uvm_object_utils(pkt_burst_seq)
+  `uvm_add_to_seq_lib(pkt_burst_seq, pkt_seq_lib)
+  // ...
+endclass</code></pre>
+
+<p>When you start <code>pkt_seq_lib</code>, it randomly picks and runs registered sequences.
+Great for finding unexpected interactions.</p>
+
+<!-- Section 6.8 -->
+<h2>6.8 Code Walkthrough: Sequences in Our Packet Router</h2>
+
+<p>Let us trace how sequences connect to the rest of our testbench.</p>
+
+<h3>The sequencer (from <code>pkt_sequencer.sv</code>)</h3>
+
+<p>Our sequencer is minimal &mdash; it extends <code>uvm_sequencer #(pkt_seq_item)</code> and
+provides the arbitration infrastructure. The key code:</p>
+
+<pre><code>class pkt_sequencer extends uvm_sequencer #(pkt_seq_item);
+  `uvm_component_utils(pkt_sequencer)
+  // The sequencer can use different arbitration modes:
+  //   SEQ_ARB_FIFO, SEQ_ARB_WEIGHTED, SEQ_ARB_RANDOM, SEQ_ARB_STRICT_FIFO
+endclass</code></pre>
+
+<h3>The driver handshake (from <code>pkt_driver.sv</code>)</h3>
+
+<p>The driver&rsquo;s <code>run_phase</code> implements the consumer side of the handshake:</p>
+
+<pre><code>forever begin
+  seq_item_port.get_next_item(req_item);   // Block until sequence provides item
+  drive_packet(req_item);                   // Serialize onto DUT interface
+  seq_item_port.item_done();                // Tell sequencer we are done
+end</code></pre>
+
+<h3>The connection (from <code>pkt_agent.sv</code>)</h3>
+
+<p>The agent wires the driver to the sequencer in <code>connect_phase</code>:</p>
+
+<pre><code>drv.seq_item_port.connect(seqr.seq_item_export);</code></pre>
+
+<h3>The full data flow</h3>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 620 340" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrow6d" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+      <marker id="arrow6dR" markerWidth="8" markerHeight="6" refX="0" refY="3" orient="auto"><path d="M8,0 L0,3 L8,6Z" fill="#0969da"/></marker>
+    </defs>
+    <!-- Test box -->
+    <rect x="20" y="10" width="100" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="70" y="30" fill="#1f2328" text-anchor="middle" font-weight="600">Test</text>
+    <line x1="70" y1="40" x2="70" y2="60" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6d)"/>
+    <!-- Sequence.body box -->
+    <rect x="20" y="64" width="160" height="30" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="100" y="84" fill="#0969da" text-anchor="middle" font-weight="600">Sequence.body()</text>
+    <!-- Sequencer box -->
+    <rect x="260" y="64" width="140" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="330" y="84" fill="#1f2328" text-anchor="middle" font-weight="600">Sequencer</text>
+    <!-- Driver box -->
+    <rect x="460" y="64" width="120" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+    <text x="520" y="84" fill="#1f2328" text-anchor="middle" font-weight="600">Driver</text>
+    <!-- start_item arrow -->
+    <line x1="100" y1="110" x2="255" y2="110" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6d)"/>
+    <text x="178" y="104" fill="#1f2328" text-anchor="middle" font-size="11">start_item(pkt)</text>
+    <!-- randomize -->
+    <rect x="30" y="124" width="140" height="24" rx="4" fill="#ddf4ff" stroke="#0969da" stroke-width="1" stroke-dasharray="4,2"/>
+    <text x="100" y="140" fill="#0969da" text-anchor="middle" font-size="10">randomize(pkt)</text>
+    <!-- finish_item -->
+    <line x1="100" y1="162" x2="255" y2="162" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6d)"/>
+    <text x="178" y="156" fill="#1f2328" text-anchor="middle" font-size="11">finish_item(pkt)</text>
+    <!-- Sequencer arbitrates label -->
+    <text x="330" y="130" fill="#656d76" text-anchor="middle" font-size="10">arbitrates</text>
+    <!-- get_next_item -->
+    <line x1="330" y1="180" x2="455" y2="180" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6d)"/>
+    <text x="393" y="174" fill="#1f2328" text-anchor="middle" font-size="11">get_next_item()</text>
+    <!-- drive_packet to DUT -->
+    <rect x="465" y="196" width="120" height="24" rx="4" fill="#ddf4ff" stroke="#0969da" stroke-width="1" stroke-dasharray="4,2"/>
+    <text x="525" y="212" fill="#0969da" text-anchor="middle" font-size="10">drive_packet(pkt)</text>
+    <!-- DUT label -->
+    <rect x="540" y="234" width="60" height="24" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="570" y="250" fill="#1f2328" text-anchor="middle" font-size="11">DUT</text>
+    <line x1="570" y1="220" x2="570" y2="230" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6d)"/>
+    <!-- item_done -->
+    <line x1="455" y1="274" x2="335" y2="274" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6dR)"/>
+    <text x="393" y="268" fill="#1f2328" text-anchor="middle" font-size="11">item_done()</text>
+    <!-- return -->
+    <line x1="255" y1="300" x2="105" y2="300" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6dR)"/>
+    <text x="178" y="294" fill="#1f2328" text-anchor="middle" font-size="11">return</text>
+  </svg>
+</div>
+
+<!-- Section 6.9 - PREDICT -->
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: What Happens If Two Sequences Send Items Simultaneously?</div>
+  <div class="predict-content">
+    <p><strong>Question:</strong> Two sequences are running concurrently on the same sequencer.
+    Sequence A calls <code>start_item()</code> at the same time as Sequence B. What happens?</p>
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p>The sequencer <strong>arbitrates</strong> between them. By default, <code>uvm_sequencer</code> uses
+        <code>SEQ_ARB_FIFO</code> (first-come, first-served). The sequence that called
+        <code>start_item()</code> first gets access; the other blocks until the first item is
+        fully processed (i.e., <code>item_done()</code> is called by the driver).</p>
+
+        <p>If you want different behavior:</p>
+        <ul>
+          <li><code>SEQ_ARB_RANDOM</code> &mdash; randomly pick between waiting sequences</li>
+          <li><code>SEQ_ARB_WEIGHTED</code> &mdash; use sequence priority weights</li>
+          <li><code>SEQ_ARB_STRICT_FIFO</code> &mdash; strict priority, FIFO within same priority</li>
+        </ul>
+
+        <p>You can also use <code>grab()</code> and <code>lock()</code> to give a sequence exclusive access
+        to the sequencer for a period of time.</p>
+
+        <p>The key takeaway: <strong>the sequencer guarantees that only one item at a time
+        reaches the driver.</strong> You never get interleaved half-packets.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 6.10 - Exercise 1 -->
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise 1: Write a Sequence That Sends Packets with Increasing Size</div>
+  <div class="exercise-content">
+    <p><strong>Your task:</strong> Create a sequence called <code>pkt_increasing_size_seq</code> that sends
+    10 packets. Each packet should have a payload size larger than the previous one.
+    Start at 4 bytes and increase by 8 bytes each time.</p>
+
+    <h4>Starter code</h4>
+
+    <pre><code>class pkt_increasing_size_seq extends uvm_sequence #(pkt_seq_item);
+  `uvm_object_utils(pkt_increasing_size_seq)
+
+  function new(string name = "pkt_increasing_size_seq");
+    super.new(name);
+  endfunction
+
+  virtual task body();
+    // YOUR CODE HERE
+    // Hint: use an inline constraint to control payload.size()
+  endtask
+endclass</code></pre>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+        <pre><code>virtual task body();
+  pkt_seq_item pkt;
+
+  for (int i = 0; i &lt; 10; i++) begin
+    int unsigned target_size = 4 + (i * 8);  // 4, 12, 20, 28, ... 76
+
+    pkt = pkt_seq_item::type_id::create($sformatf("pkt_%0d", i));
+    start_item(pkt);
+    if (!pkt.randomize() with {
+      payload.size() == target_size;
+    }) begin
+      `uvm_fatal("SEQ", $sformatf("Randomize failed for pkt[%0d]", i))
+    end
+    finish_item(pkt);
+
+    `uvm_info("SEQ", $sformatf("Sent pkt[%0d]: size=%0d, %s",
+              i, target_size, pkt.convert2string()), UVM_MEDIUM)
+  end
+endtask</code></pre>
+
+        <blockquote>
+          <p><strong>NOTE:</strong> The inline constraint <code>payload.size() == target_size</code> overrides
+          the <code>c_payload_size</code> distribution constraint in <code>pkt_seq_item</code>. Inline
+          constraints in <code>randomize() with {}</code> have higher priority than class
+          constraints.</p>
+        </blockquote>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 6.11 - Exercise 2 -->
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise 2: Create a Reactive Sequence</div>
+  <div class="exercise-content">
+    <p><strong>Your task:</strong> Write a sequence that observes DUT output (via an analysis port)
+    and adjusts its stimulus accordingly. Specifically: if the DUT&rsquo;s output monitor
+    detects a CRC error, the sequence should send 5 additional &ldquo;clean&rdquo; packets
+    (no CRC error injection).</p>
+
+    <h4>Design sketch</h4>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 400 280" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+        <defs>
+          <marker id="arrow6e" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="#0969da"/></marker>
+        </defs>
+        <!-- Analysis port -->
+        <rect x="100" y="10" width="200" height="30" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+        <text x="200" y="30" fill="#656d76" text-anchor="middle">Analysis port (output monitor)</text>
+        <line x1="200" y1="40" x2="200" y2="60" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6e)"/>
+        <!-- Reactive Sequence -->
+        <rect x="80" y="64" width="240" height="90" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+        <text x="200" y="86" fill="#0969da" text-anchor="middle" font-weight="700">Reactive Sequence</text>
+        <text x="200" y="106" fill="#1f2328" text-anchor="middle" font-size="11">Listens for CRC errors</text>
+        <text x="200" y="122" fill="#1f2328" text-anchor="middle" font-size="11">Sends clean recovery packets</text>
+        <line x1="200" y1="154" x2="200" y2="174" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6e)"/>
+        <!-- Bottom chain -->
+        <rect x="40" y="178" width="100" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+        <text x="90" y="198" fill="#1f2328" text-anchor="middle">Sequencer</text>
+        <line x1="140" y1="193" x2="168" y2="193" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6e)"/>
+        <rect x="172" y="178" width="80" height="30" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="1.5"/>
+        <text x="212" y="198" fill="#1f2328" text-anchor="middle">Driver</text>
+        <line x1="252" y1="193" x2="278" y2="193" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrow6e)"/>
+        <rect x="282" y="178" width="70" height="30" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1.5"/>
+        <text x="317" y="198" fill="#1f2328" text-anchor="middle">DUT</text>
+      </svg>
+    </div>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+        <pre><code>class pkt_reactive_seq extends uvm_sequence #(pkt_seq_item);
+  `uvm_object_utils(pkt_reactive_seq)
+
+  // Use a uvm_tlm_analysis_fifo to receive observed packets
+  uvm_tlm_analysis_fifo #(pkt_seq_item) error_fifo;
+
+  function new(string name = "pkt_reactive_seq");
+    super.new(name);
+    error_fifo = new("error_fifo", null);
+  endfunction
+
+  virtual task body();
+    pkt_seq_item observed, recovery;
+
+    fork
+      // Thread 1: Normal traffic generation
+      begin
+        repeat (50) begin
+          pkt_seq_item pkt;
+          pkt = pkt_seq_item::type_id::create("pkt");
+          start_item(pkt);
+          if (!pkt.randomize()) `uvm_fatal("SEQ", "Randomize failed")
+          finish_item(pkt);
+        end
+      end
+
+      // Thread 2: Monitor for errors and react
+      begin
+        forever begin
+          error_fifo.get(observed);
+          if (observed.has_crc_error) begin
+            `uvm_info("SEQ", "CRC error observed -- sending recovery packets", UVM_MEDIUM)
+            repeat (5) begin
+              recovery = pkt_seq_item::type_id::create("recovery");
+              start_item(recovery);
+              if (!recovery.randomize() with {
+                has_crc_error == 0;
+                dst_addr == observed.dst_addr;  // Same destination
+              }) `uvm_fatal("SEQ", "Randomize failed")
+              finish_item(recovery);
+            end
+          end
+        end
+      end
+    join_any
+    disable fork;
+  endtask
+endclass</code></pre>
+
+        <blockquote>
+          <p><strong>IMPORTANT:</strong> The <code>error_fifo</code> analysis export must be connected to the
+          monitor&rsquo;s analysis port during <code>connect_phase</code> in the environment. Reactive
+          sequences are powerful but require careful setup.</p>
+        </blockquote>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Section 6.12 -->
+<h2>6.12 Debugging Scenario: &ldquo;Sequence Runs but No Packets Appear at DUT&rdquo;</h2>
+
+<p>You wrote a sequence, started it on a sequencer, the simulation runs to
+completion... but the DUT never sees any packets. The waveform shows all
+interface signals stuck at zero.</p>
+
+<h3>Systematic debugging checklist</h3>
+
+<p><strong>Step 1: Is the sequence actually running?</strong><br>
+Add <code>uvm_info</code> at the start and end of <code>body()</code>. If you see the start message
+but not the end, the sequence is blocking somewhere.</p>
+
+<p><strong>Step 2: Is the sequence attached to the right sequencer?</strong><br>
+Check <code>seq.start(seqr)</code> &mdash; is <code>seqr</code> the correct sequencer handle? Print
+<code>seqr.get_full_name()</code> to verify.</p>
+
+<p><strong>Step 3: Is the driver running?</strong><br>
+Check for the driver&rsquo;s <code>run_phase</code> startup message. If the driver never starts,
+the agent might be in <strong>passive mode</strong> (<code>UVM_PASSIVE</code>), which means no driver
+or sequencer was created.</p>
+
+<pre><code>Common cause: pkt_agent_config.is_active was set to UVM_PASSIVE</code></pre>
+
+<p><strong>Step 4: Is the driver-sequencer connection made?</strong><br>
+In <code>pkt_agent.connect_phase()</code>, verify:</p>
+
+<pre><code>drv.seq_item_port.connect(seqr.seq_item_export);</code></pre>
+
+<p>If this line is missing or guarded by a wrong condition, the driver has no
+source of items.</p>
+
+<p><strong>Step 5: Is the virtual interface connected?</strong><br>
+The driver needs a virtual interface to drive signals. Check:</p>
+
+<pre><code>uvm_config_db#(virtual pkt_if)::get(this, "", "pkt_vif", vif)</code></pre>
+
+<p>If this fails (returns 0), the driver will hit <code>uvm_fatal</code> &mdash; but if you
+accidentally suppressed fatals, the driver might silently have a null <code>vif</code>.</p>
+
+<p><strong>Step 6: Is <code>start_item()</code> blocking forever?</strong><br>
+This means the sequencer never grants access. Possible causes:</p>
+<ul>
+  <li>Another sequence has <code>grab()</code>&rsquo;d or <code>lock()</code>&rsquo;d the sequencer</li>
+  <li>The sequencer itself was never started (should not happen with agents)</li>
+</ul>
+
+<p><strong>Step 7: Is <code>finish_item()</code> blocking forever?</strong><br>
+This means the driver never calls <code>item_done()</code>. Check the driver&rsquo;s
+<code>drive_packet()</code> task &mdash; is it stuck waiting for a signal that never comes?
+Common cause: <code>wait_for_ready()</code> blocks because the DUT&rsquo;s <code>ready</code> signal
+is never asserted (DUT not enabled, not out of reset, etc.).</p>
+
+<!-- Section 6.13 -->
+<h2>6.13 Common Misunderstandings</h2>
+
+<h3>Sequence vs. sequencer lifetime</h3>
+
+<table>
+  <thead>
+    <tr><th>Aspect</th><th>Sequence</th><th>Sequencer</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Type</td><td><code>uvm_object</code></td><td><code>uvm_component</code></td></tr>
+    <tr><td>Lifetime</td><td>Temporary (created, runs, destroyed)</td><td>Permanent (exists for entire sim)</td></tr>
+    <tr><td>Hierarchy</td><td>Not in the component tree</td><td>Has a parent, has a path</td></tr>
+    <tr><td>Multiple instances</td><td>Many can exist simultaneously</td><td>One per agent</td></tr>
+  </tbody>
+</table>
+
+<h3>pre_body() and post_body() are NOT always called</h3>
+
+<p>These hooks are called only when the sequence is started via
+<code>seq.start(seqr)</code>. If a parent sequence calls <code>seq.body()</code> directly
+(which you should never do, but it happens), pre/post_body are skipped.</p>
+
+<p><strong>Rule:</strong> Always use <code>sub_seq.start(m_sequencer)</code> to run sub-sequences,
+never call <code>sub_seq.body()</code> directly.</p>
+
+<h3>Randomize between start_item and finish_item</h3>
+
+<pre><code>// CORRECT:
+start_item(pkt);
+pkt.randomize();      // Randomize AFTER sequencer grants access
+finish_item(pkt);
+
+// WRONG (but compiles):
+pkt.randomize();      // Randomized too early -- DUT state may change
+start_item(pkt);      //   before we actually drive the item
+finish_item(pkt);</code></pre>
+
+<h3>The <code>m_sequencer</code> handle</h3>
+
+<p>Every running sequence has access to <code>m_sequencer</code>, which is the sequencer it
+was started on. This is an untyped <code>uvm_sequencer_base</code> handle. If you need
+access to sequencer-specific fields, use <code>p_sequencer</code> with
+<code>uvm_declare_p_sequencer</code>:</p>
+
+<pre><code>class my_seq extends uvm_sequence #(pkt_seq_item);
+  `uvm_object_utils(my_seq)
+  `uvm_declare_p_sequencer(pkt_sequencer)
+
+  virtual task body();
+    // p_sequencer is now a typed handle to pkt_sequencer
+    `uvm_info("SEQ", {"Running on: ", p_sequencer.get_full_name()}, UVM_MEDIUM)
+  endtask
+endclass</code></pre>
+
+<!-- Section 6.14 - Checkpoint Quiz -->
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> What is the difference between <code>start_item()</code> / <code>finish_item()</code> and
+    the older <code>uvm_do</code> macro? Which should you prefer?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> <code>uvm_do</code> is preferred because it is more concise and easier to use</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> Prefer explicit <code>start_item/finish_item</code> because you control randomization timing, can add inline constraints, and the code is easier to debug</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> They are identical in behavior and interchangeable</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> <code>uvm_do</code> provides better performance due to macro optimizations</div>
+    </div>
+    <div class="quiz-explanation">
+      <code>uvm_do</code> is a convenience macro that combines create + start_item + randomize +
+      finish_item into one line. However, it hides what is happening and makes inline
+      constraints harder to apply. Prefer explicit start_item/finish_item because
+      you control exactly when randomization happens, you can add inline constraints with
+      <code>randomize() with {}</code>, the code is easier to read and debug, and you are not
+      fighting macro expansion issues.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> Can a sequence run on a sequencer that belongs to a different agent
+    than the one it was designed for?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> No, sequences are permanently bound to a specific agent</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> Yes, as long as the sequencer and sequence are parameterized to the same sequence item type</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Only if you use a virtual sequencer</div>
+    </div>
+    <div class="quiz-explanation">
+      Yes, as long as the sequencer and sequence are parameterized to the same
+      sequence item type. For example, if two agents both use
+      <code>uvm_sequencer #(pkt_seq_item)</code>, a sequence of type
+      <code>uvm_sequence #(pkt_seq_item)</code> can run on either. This is one reason virtual
+      sequences are powerful &mdash; they can direct sub-sequences to different agents&rsquo;
+      sequencers.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> What happens if you forget to call <code>finish_item()</code> after
+    <code>start_item()</code>?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> The item is automatically sent to the driver after a timeout</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> The sequencer never releases the grant, the driver never receives the item, and the simulation will hang</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> A UVM warning is issued and the item is discarded</div>
+    </div>
+    <div class="quiz-explanation">
+      The sequencer will never release the grant. The driver will never receive the
+      item (because <code>get_next_item()</code> waits for <code>finish_item()</code>). The sequence will
+      likely proceed to the next iteration, calling <code>start_item()</code> again, which will
+      block forever because the previous grant was never completed. The simulation
+      will hang.
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> In our packet router testbench, why does <code>pkt_burst_seq</code> create a
+    <em>new</em> <code>pkt_seq_item</code> inside the loop each iteration instead of reusing one?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> It is just a coding style preference with no functional impact</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> Other components may still hold a reference to the previous item; reusing it would corrupt their data</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> The UVM factory requires a new object each time</div>
+    </div>
+    <div class="quiz-explanation">
+      Each call to <code>finish_item()</code> hands the item to the driver. The driver (and
+      potentially the sequencer, analysis ports, and scoreboard) may still hold a
+      reference to that item after <code>finish_item()</code> returns. If you reused the same
+      object and randomized it again, you would corrupt the data that other
+      components are still examining. <strong>Always create a new sequence item per
+      transaction.</strong>
+    </div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> Name three arbitration modes supported by <code>uvm_sequencer</code> and describe
+    when you would use each.</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="true"><span class="option-letter">a</span> SEQ_ARB_FIFO (default, deterministic ordering), SEQ_ARB_RANDOM (stress testing with unpredictable interleaving), SEQ_ARB_STRICT_FIFO (priority-based with FIFO within same priority)</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> SEQ_ARB_ROUND_ROBIN, SEQ_ARB_PRIORITY, SEQ_ARB_LIFO</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> There is only one arbitration mode (FIFO)</div>
+    </div>
+    <div class="quiz-explanation">
+      <ol>
+        <li><strong>SEQ_ARB_FIFO</strong> (default): First sequence to call <code>start_item()</code> wins.
+        Use for deterministic, ordered stimulus.</li>
+        <li><strong>SEQ_ARB_RANDOM</strong>: Randomly selects among waiting sequences. Use for
+        stress testing where you want unpredictable interleaving.</li>
+        <li><strong>SEQ_ARB_STRICT_FIFO</strong>: Highest-priority sequence always wins; FIFO order
+        within the same priority. Use when certain traffic (e.g., error recovery)
+        must take precedence over background traffic.</li>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<!-- Section 6.15 -->
+<h2>6.15 Next-Step Extension</h2>
+
+<p>Ready for more? Here are challenges to deepen your understanding:</p>
+
+<ol>
+  <li><strong>Sequence with response:</strong> Modify the driver to send a response item back
+  to the sequence using <code>seq_item_port.put(rsp)</code>. Have the sequence call
+  <code>get_response(rsp)</code> and make decisions based on it.</li>
+  <li><strong>Sequence grab/lock:</strong> Write two sequences that run concurrently. Have one
+  <code>grab()</code> the sequencer for 10 items, then release. Observe how the other
+  sequence is blocked during the grab.</li>
+  <li><strong>Parameterized sequence:</strong> Create a generic <code>burst_seq #(type T)</code> that
+  works with any sequence item type, not just <code>pkt_seq_item</code>.</li>
+</ol>
+
+<blockquote>
+  <p><strong>Coming up in Lesson 7:</strong> We will dive into TLM communication &mdash; the
+  mechanism that lets monitors broadcast transactions to scoreboards and
+  coverage collectors without hard-wiring anything. This is the glue that
+  makes UVM components truly reusable.</p>
+</blockquote>
+
+<!-- Bottom nav -->
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-5" onclick="UVMTutorial.navigateToLesson(5);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn" href="#lesson-7" onclick="UVMTutorial.navigateToLesson(7);return false">Next &rarr;</a>
+</div>

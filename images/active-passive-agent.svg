@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 250" width="700" height="250">
+  <style>
+    text { font-family: Inter, system-ui, sans-serif; fill: #1f2328; }
+    .title { font-size: 13px; font-weight: 600; }
+    .label { font-size: 11px; font-weight: 500; }
+    .small { font-size: 9px; opacity: 0.6; }
+    .config { font-size: 9px; font-family: "JetBrains Mono", "Fira Code", monospace; }
+  </style>
+  <defs>
+    <marker id="ap-a" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#0969da"/></marker>
+    <marker id="ap-g" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#1a7f37"/></marker>
+    <marker id="ap-o" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#9a6700"/></marker>
+  </defs>
+
+  <!-- Active Agent -->
+  <rect x="15" y="10" width="320" height="230" rx="6" fill="#f8f9fa" fill-opacity="0.5" stroke="#1a7f37" stroke-width="2"/>
+  <text x="175" y="32" class="title" text-anchor="middle" fill="#1a7f37">Active Agent</text>
+  <text x="175" y="46" class="config" text-anchor="middle" fill="#1a7f37" opacity="0.6">is_active = UVM_ACTIVE</text>
+
+  <!-- Sequencer -->
+  <rect x="35" y="60" width="100" height="34" rx="6" fill="#f8f9fa" stroke="#8250df" stroke-width="1.2"/>
+  <text x="85" y="82" class="label" text-anchor="middle" fill="#8250df">Sequencer</text>
+
+  <!-- Arrow Seq → Driver -->
+  <line x1="85" y1="94" x2="85" y2="112" stroke="#8250df" stroke-width="1.5" marker-end="url(#ap-a)"/>
+
+  <!-- Driver -->
+  <rect x="35" y="116" width="100" height="34" rx="6" fill="#f8f9fa" stroke="#9a6700" stroke-width="1.2"/>
+  <text x="85" y="138" class="label" text-anchor="middle" fill="#9a6700">Driver</text>
+
+  <!-- Monitor -->
+  <rect x="200" y="116" width="100" height="34" rx="6" fill="#f8f9fa" stroke="#1a7f37" stroke-width="1.2"/>
+  <text x="250" y="138" class="label" text-anchor="middle" fill="#1a7f37">Monitor</text>
+
+  <!-- DUT connection area -->
+  <rect x="35" y="175" width="265" height="30" rx="4" fill="#1f2328" fill-opacity="0.05" stroke="#d0d7de" stroke-width="1"/>
+  <text x="167" y="194" class="label" text-anchor="middle" opacity="0.5">DUT Interface</text>
+
+  <!-- Driver → DUT -->
+  <line x1="85" y1="150" x2="85" y2="175" stroke="#9a6700" stroke-width="1.5" marker-end="url(#ap-o)"/>
+  <text x="70" y="165" class="small" fill="#9a6700" opacity="0.8">drive</text>
+
+  <!-- DUT → Monitor -->
+  <line x1="250" y1="175" x2="250" y2="150" stroke="#1a7f37" stroke-width="1.5" marker-end="url(#ap-g)"/>
+  <text x="265" y="165" class="small" fill="#1a7f37" opacity="0.8">observe</text>
+
+  <!-- Analysis port out -->
+  <line x1="300" y1="133" x2="330" y2="133" stroke="#0969da" stroke-width="1.5" marker-end="url(#ap-a)"/>
+  <text x="310" y="126" class="small" fill="#0969da" opacity="0.8">AP</text>
+
+  <!-- Separator -->
+  <line x1="350" y1="20" x2="350" y2="230" stroke="#d0d7de" stroke-width="1" stroke-dasharray="4,3"/>
+  <text x="350" y="247" class="small" text-anchor="middle">vs</text>
+
+  <!-- Passive Agent -->
+  <rect x="365" y="10" width="320" height="230" rx="6" fill="#f8f9fa" fill-opacity="0.5" stroke="#0969da" stroke-width="2"/>
+  <text x="525" y="32" class="title" text-anchor="middle" fill="#0969da">Passive Agent</text>
+  <text x="525" y="46" class="config" text-anchor="middle" fill="#0969da" opacity="0.6">is_active = UVM_PASSIVE</text>
+
+  <!-- No Sequencer / No Driver (ghosted) -->
+  <rect x="385" y="60" width="100" height="34" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1" stroke-dasharray="3,3"/>
+  <text x="435" y="82" class="label" text-anchor="middle" opacity="0.25">Sequencer</text>
+  <line x1="385" y1="60" x2="485" y2="94" stroke="#9a6700" stroke-width="1" opacity="0.3"/>
+  <line x1="485" y1="60" x2="385" y2="94" stroke="#9a6700" stroke-width="1" opacity="0.3"/>
+
+  <rect x="385" y="116" width="100" height="34" rx="6" fill="#f8f9fa" stroke="#d0d7de" stroke-width="1" stroke-dasharray="3,3"/>
+  <text x="435" y="138" class="label" text-anchor="middle" opacity="0.25">Driver</text>
+  <line x1="385" y1="116" x2="485" y2="150" stroke="#9a6700" stroke-width="1" opacity="0.3"/>
+  <line x1="485" y1="116" x2="385" y2="150" stroke="#9a6700" stroke-width="1" opacity="0.3"/>
+
+  <!-- Monitor (passive) -->
+  <rect x="550" y="116" width="100" height="34" rx="6" fill="#f8f9fa" stroke="#1a7f37" stroke-width="1.2"/>
+  <text x="600" y="138" class="label" text-anchor="middle" fill="#1a7f37">Monitor</text>
+
+  <!-- DUT connection area -->
+  <rect x="385" y="175" width="265" height="30" rx="4" fill="#1f2328" fill-opacity="0.05" stroke="#d0d7de" stroke-width="1"/>
+  <text x="517" y="194" class="label" text-anchor="middle" opacity="0.5">DUT Interface</text>
+
+  <!-- DUT → Monitor (passive) -->
+  <line x1="600" y1="175" x2="600" y2="150" stroke="#1a7f37" stroke-width="1.5" marker-end="url(#ap-g)"/>
+  <text x="615" y="165" class="small" fill="#1a7f37" opacity="0.8">observe</text>
+
+  <!-- Analysis port out (passive) -->
+  <line x1="650" y1="133" x2="680" y2="133" stroke="#0969da" stroke-width="1.5" marker-end="url(#ap-a)"/>
+  <text x="660" y="126" class="small" fill="#0969da" opacity="0.8">AP</text>
+
+  <!-- "Monitor only" label -->
+  <text x="525" y="82" class="label" text-anchor="middle" fill="#0969da" opacity="0.6">Monitor only</text>
+</svg>

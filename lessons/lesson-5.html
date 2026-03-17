@@ -1,0 +1,1173 @@
+<!-- Lesson 5 content -->
+<h1>Environment, Config DB, and Factory &mdash; The UVM Infrastructure</h1>
+<div class="lesson-meta">
+  <span><strong>Time:</strong> 90&ndash;120 minutes</span>
+  <span><strong>Prerequisites:</strong> Lessons 0&ndash;4, understanding of agents, drivers, monitors</span>
+</div>
+
+<!-- 5.1 The Environment as Integration Container -->
+<h2>5.1 The Environment as Integration Container</h2>
+
+<p>The <strong>environment</strong> (<code>uvm_env</code>) is where everything comes together. It:</p>
+
+<ul>
+  <li>Creates and configures all agents</li>
+  <li>Creates the scoreboard and coverage collectors</li>
+  <li>Wires analysis ports between monitors and checkers</li>
+  <li>Holds the top-level configuration for the entire testbench</li>
+</ul>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 660 420" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="12">
+    <defs>
+      <marker id="arrowL5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+      </marker>
+    </defs>
+    <!-- Env outer box -->
+    <rect x="10" y="10" width="640" height="400" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="2"/>
+    <text x="30" y="34" fill="#0969da" font-size="14" font-weight="bold">pkt_router_env</text>
+    <!-- Input agents -->
+    <rect x="40" y="50" width="160" height="55" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="120" y="72" fill="#1f2328" font-size="12" font-weight="bold" text-anchor="middle">in_agent_0</text>
+    <text x="120" y="90" fill="#1a7f37" font-size="10" text-anchor="middle">(active)</text>
+    <rect x="240" y="50" width="160" height="55" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="320" y="72" fill="#1f2328" font-size="12" font-weight="bold" text-anchor="middle">in_agent_1</text>
+    <text x="320" y="90" fill="#1a7f37" font-size="10" text-anchor="middle">(active)</text>
+    <rect x="440" y="50" width="160" height="55" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="520" y="72" fill="#1f2328" font-size="12" font-weight="bold" text-anchor="middle">in_agent_N</text>
+    <text x="520" y="90" fill="#1a7f37" font-size="10" text-anchor="middle">(active)</text>
+    <!-- Arrows to scoreboard -->
+    <line x1="120" y1="105" x2="120" y2="140" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL5a)"/>
+    <line x1="320" y1="105" x2="320" y2="140" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL5a)"/>
+    <line x1="520" y1="105" x2="520" y2="140" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL5a)"/>
+    <!-- Scoreboard -->
+    <rect x="40" y="142" width="560" height="44" rx="6" fill="rgba(88,166,255,0.08)" stroke="#0969da" stroke-width="2"/>
+    <text x="320" y="170" fill="#1f2328" font-size="14" font-weight="bold" text-anchor="middle">SCOREBOARD</text>
+    <!-- Arrows from output agents -->
+    <line x1="120" y1="186" x2="120" y2="216" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL5a)"/>
+    <line x1="320" y1="186" x2="320" y2="216" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL5a)"/>
+    <line x1="520" y1="186" x2="520" y2="216" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL5a)"/>
+    <!-- Output agents -->
+    <rect x="40" y="218" width="160" height="55" rx="6" fill="#eef6ff" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="120" y="240" fill="#1f2328" font-size="12" font-weight="bold" text-anchor="middle">out_agent_0</text>
+    <text x="120" y="258" fill="#656d76" font-size="10" text-anchor="middle">(passive)</text>
+    <rect x="240" y="218" width="160" height="55" rx="6" fill="#eef6ff" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="320" y="240" fill="#1f2328" font-size="12" font-weight="bold" text-anchor="middle">out_agent_1</text>
+    <text x="320" y="258" fill="#656d76" font-size="10" text-anchor="middle">(passive)</text>
+    <rect x="440" y="218" width="160" height="55" rx="6" fill="#eef6ff" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="520" y="240" fill="#1f2328" font-size="12" font-weight="bold" text-anchor="middle">out_agent_N</text>
+    <text x="520" y="258" fill="#656d76" font-size="10" text-anchor="middle">(passive)</text>
+    <!-- Coverage collector -->
+    <rect x="40" y="296" width="560" height="40" rx="6" fill="#eef6ff" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="320" y="322" fill="#1f2328" font-size="13" font-weight="bold" text-anchor="middle">COVERAGE COLLECTOR</text>
+    <!-- Config label -->
+    <text x="30" y="380" fill="#656d76" font-size="12">Configuration: pkt_router_env_cfg</text>
+  </svg>
+  <div class="diagram-caption">The environment integrates active input agents, passive output agents, scoreboard, and coverage collector.</div>
+</div>
+
+<h3>Why Not Put Everything in the Test?</h3>
+
+<p>The test should describe WHAT to test. The environment describes HOW the testbench is
+structured. This separation allows:</p>
+
+<ul>
+  <li>Multiple tests sharing the same environment</li>
+  <li>Different environments for block-level vs. SoC-level verification</li>
+  <li>Easy environment reuse across projects</li>
+</ul>
+
+<!-- 5.2 The Environment Configuration Object -->
+<h2>5.2 The Environment Configuration Object</h2>
+
+<p>Before building the environment, we need a configuration object that tells it what to
+create and how to wire it.</p>
+
+<pre><code>class pkt_router_env_cfg extends uvm_object;
+  `uvm_object_utils(pkt_router_env_cfg)
+
+  //--------------------------------------------------------------------------
+  // Structural configuration
+  //--------------------------------------------------------------------------
+  int num_input_ports  = 4;     // How many input ports to test
+  int num_output_ports = 4;     // How many output ports to monitor
+
+  //--------------------------------------------------------------------------
+  // Feature enables
+  //--------------------------------------------------------------------------
+  bit has_scoreboard = 1;       // Create scoreboard?
+  bit has_coverage   = 1;       // Create coverage collector?
+
+  //--------------------------------------------------------------------------
+  // Agent configurations (one per port)
+  //--------------------------------------------------------------------------
+  pkt_agent_cfg in_agent_cfgs[];
+  pkt_agent_cfg out_agent_cfgs[];
+
+  //--------------------------------------------------------------------------
+  // Virtual interfaces
+  //--------------------------------------------------------------------------
+  virtual pkt_if in_vifs[];
+  virtual pkt_if out_vifs[];
+
+  //--------------------------------------------------------------------------
+  // Constructor
+  //--------------------------------------------------------------------------
+  function new(string name = "pkt_router_env_cfg");
+    super.new(name);
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // initialize: Create sub-configurations after num_ports is set
+  //--------------------------------------------------------------------------
+  function void initialize();
+    in_agent_cfgs  = new[num_input_ports];
+    out_agent_cfgs = new[num_output_ports];
+
+    foreach (in_agent_cfgs[i]) begin
+      in_agent_cfgs[i] = pkt_agent_cfg::type_id::create(
+        $sformatf("in_agent_cfg_%0d", i));
+      in_agent_cfgs[i].is_active = UVM_ACTIVE;
+      in_agent_cfgs[i].vif       = in_vifs[i];
+    end
+
+    foreach (out_agent_cfgs[i]) begin
+      out_agent_cfgs[i] = pkt_agent_cfg::type_id::create(
+        $sformatf("out_agent_cfg_%0d", i));
+      out_agent_cfgs[i].is_active = UVM_PASSIVE;
+      out_agent_cfgs[i].vif       = out_vifs[i];
+    end
+  endfunction
+
+endclass</code></pre>
+
+<h3>The Config Flow</h3>
+
+<div class="diagram-container">
+  <img src="images/config-flow.svg" alt="Configuration Flow Diagram">
+  <div class="diagram-caption">Configuration flows top-down: tb_top creates virtual interfaces, the test creates env_cfg, the environment distributes agent configs, and agents retrieve their settings from config_db.</div>
+</div>
+
+<!-- 5.3 Code Walkthrough: pkt_router_env.sv -->
+<h2>5.3 Code Walkthrough: pkt_router_env.sv</h2>
+
+<pre><code>class pkt_router_env extends uvm_env;
+
+  `uvm_component_utils(pkt_router_env)
+
+  //--------------------------------------------------------------------------
+  // Sub-components
+  //--------------------------------------------------------------------------
+  pkt_agent       in_agents[];
+  pkt_agent       out_agents[];
+  pkt_scoreboard  scoreboard;
+  pkt_coverage    coverage_coll;
+
+  //--------------------------------------------------------------------------
+  // Configuration
+  //--------------------------------------------------------------------------
+  pkt_router_env_cfg cfg;
+
+  //--------------------------------------------------------------------------
+  // Constructor
+  //--------------------------------------------------------------------------
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // build_phase
+  //--------------------------------------------------------------------------
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+
+    // Step 1: Get the environment configuration
+    if (!uvm_config_db#(pkt_router_env_cfg)::get(this, "", "cfg", cfg)) begin
+      `uvm_fatal("ENV", "Failed to get pkt_router_env_cfg from config_db")
+    end
+
+    // Step 2: Create input agents (active)
+    in_agents = new[cfg.num_input_ports];
+    foreach (in_agents[i]) begin
+      string agent_name = $sformatf("in_agent_%0d", i);
+
+      // Push agent config into config_db for the agent to find
+      uvm_config_db#(pkt_agent_cfg)::set(this, agent_name, "cfg",
+                                          cfg.in_agent_cfgs[i]);
+
+      // Create the agent via factory
+      in_agents[i] = pkt_agent::type_id::create(agent_name, this);
+    end
+
+    // Step 3: Create output agents (passive)
+    out_agents = new[cfg.num_output_ports];
+    foreach (out_agents[i]) begin
+      string agent_name = $sformatf("out_agent_%0d", i);
+
+      uvm_config_db#(pkt_agent_cfg)::set(this, agent_name, "cfg",
+                                          cfg.out_agent_cfgs[i]);
+
+      out_agents[i] = pkt_agent::type_id::create(agent_name, this);
+    end
+
+    // Step 4: Create scoreboard (if enabled)
+    if (cfg.has_scoreboard) begin
+      scoreboard = pkt_scoreboard::type_id::create("scoreboard", this);
+    end
+
+    // Step 5: Create coverage collector (if enabled)
+    if (cfg.has_coverage) begin
+      coverage_coll = pkt_coverage::type_id::create("coverage", this);
+    end
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // connect_phase
+  //--------------------------------------------------------------------------
+  function void connect_phase(uvm_phase phase);
+    super.connect_phase(phase);
+
+    // Connect input agent monitors &rarr; scoreboard (expected side)
+    if (cfg.has_scoreboard) begin
+      foreach (in_agents[i]) begin
+        in_agents[i].ap.connect(scoreboard.expected_exports[i]);
+      end
+
+      // Connect output agent monitors &rarr; scoreboard (actual side)
+      foreach (out_agents[i]) begin
+        out_agents[i].ap.connect(scoreboard.actual_exports[i]);
+      end
+    end
+
+    // Connect monitors &rarr; coverage collector
+    if (cfg.has_coverage) begin
+      foreach (in_agents[i]) begin
+        in_agents[i].ap.connect(coverage_coll.ap);
+      end
+    end
+  endfunction
+
+endclass</code></pre>
+
+<h3>Key Observations</h3>
+
+<p><strong>1. Config-driven creation:</strong> Every component is created only if the configuration
+says so. The environment never hard-codes the number of agents or whether the
+scoreboard exists.</p>
+
+<p><strong>2. Array-based agents:</strong> <code>in_agents[]</code> and <code>out_agents[]</code> are dynamic arrays. The
+size comes from the configuration. This scales from 1 port to 16 ports without code
+changes.</p>
+
+<p><strong>3. Separation of build and connect:</strong> Components are created in <code>build_phase</code> and
+wired in <code>connect_phase</code>. This is not optional &mdash; TLM ports must exist (created in
+build) before they can be connected.</p>
+
+<!-- 5.4 config_db: Hierarchical Configuration Distribution -->
+<h2>5.4 config_db: Hierarchical Configuration Distribution</h2>
+
+<p><code>uvm_config_db</code> is UVM's mechanism for passing configuration data down (or across) the
+component hierarchy. Think of it as a hierarchical key-value store.</p>
+
+<h3>The API</h3>
+
+<pre><code>// SET a value: make it available to components matching the scope
+uvm_config_db#(T)::set(
+  uvm_component context,   // "Who is setting this?" (usually `this` or `null`)
+  string        inst_name,  // "Who should see it?" (hierarchical path glob)
+  string        field_name, // "What's the key?"
+  T             value       // "What's the value?"
+);
+
+// GET a value: retrieve a value from the database
+bit success = uvm_config_db#(T)::get(
+  uvm_component context,   // "Who is asking?" (usually `this`)
+  string        inst_name,  // "" for current scope, or relative child path
+  string        field_name, // "What key to look up?"
+  ref T         value       // "Where to store the result"
+);</code></pre>
+
+<h3>Scope Rules: This Is Where Bugs Live</h3>
+
+<p>The scope is formed by combining <code>context</code> and <code>inst_name</code>:</p>
+
+<pre><code>// These two are equivalent:
+uvm_config_db#(int)::set(this, "agent.driver", "delay", 5);
+uvm_config_db#(int)::set(null, {get_full_name(), ".agent.driver"}, "delay", 5);</code></pre>
+
+<p>The <code>inst_name</code> supports glob wildcards:</p>
+
+<pre><code>// Match all components under the test:
+uvm_config_db#(int)::set(null, "uvm_test_top*", "timeout", 1000);
+
+// Match all drivers in all agents:
+uvm_config_db#(int)::set(this, "*.driver", "delay", 5);
+
+// Match a specific agent's driver:
+uvm_config_db#(int)::set(this, "in_agent_0.driver", "delay", 5);</code></pre>
+
+<h3>Example: Tracing the Config Flow</h3>
+
+<p>Let's trace a virtual interface from tb_top to the driver:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 640 480" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="11">
+    <defs>
+      <marker id="arrowL5b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+      </marker>
+    </defs>
+    <!-- Step 1 -->
+    <rect x="20" y="10" width="600" height="100" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="2"/>
+    <text x="40" y="30" fill="#0969da" font-size="12" font-weight="bold">Step 1: tb_top sets the vif into config_db</text>
+    <text x="50" y="50" fill="#1f2328" font-size="11" font-family="monospace">uvm_config_db#(virtual pkt_if)::set(</text>
+    <text x="70" y="66" fill="#656d76" font-size="11" font-family="monospace">null,  "uvm_test_top.env.in_agent_0*",  "vif",  pkt_intf_0</text>
+    <text x="50" y="82" fill="#1f2328" font-size="11" font-family="monospace">);</text>
+    <text x="50" y="100" fill="#656d76" font-size="10">key = "uvm_test_top.env.in_agent_0*" + "vif"</text>
+    <!-- Arrow -->
+    <line x1="320" y1="110" x2="320" y2="134" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL5b)"/>
+    <!-- Step 2 -->
+    <rect x="60" y="136" width="520" height="30" rx="6" fill="#eef6ff" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="320" y="156" fill="#1f2328" font-size="11" text-anchor="middle">Step 2: Test creates env_cfg, puts interfaces into it, sets env_cfg in DB</text>
+    <line x1="320" y1="166" x2="320" y2="182" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL5b)"/>
+    <!-- Step 3 -->
+    <rect x="60" y="184" width="520" height="30" rx="6" fill="#eef6ff" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="320" y="204" fill="#1f2328" font-size="11" text-anchor="middle">Step 3: Env gets env_cfg, creates agent configs, sets each in DB for agents</text>
+    <line x1="320" y1="214" x2="320" y2="230" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL5b)"/>
+    <!-- Step 4 -->
+    <rect x="60" y="232" width="520" height="30" rx="6" fill="#eef6ff" stroke="#d0d7de" stroke-width="1.5"/>
+    <text x="320" y="252" fill="#1f2328" font-size="11" text-anchor="middle">Step 4: Agent gets its config (which has vif), sets vif in DB for driver/monitor</text>
+    <line x1="320" y1="262" x2="320" y2="280" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrowL5b)"/>
+    <!-- Step 5 -->
+    <rect x="20" y="282" width="600" height="120" rx="6" fill="#f8f9fa" stroke="#1a7f37" stroke-width="2"/>
+    <text x="40" y="302" fill="#1a7f37" font-size="12" font-weight="bold">Step 5: Driver's build_phase calls config_db::get</text>
+    <text x="50" y="322" fill="#656d76" font-size="10">// In pkt_driver (path: uvm_test_top.env.in_agent_0.driver)</text>
+    <text x="50" y="342" fill="#1f2328" font-size="11" font-family="monospace">uvm_config_db#(virtual pkt_if)::get(</text>
+    <text x="70" y="358" fill="#656d76" font-size="11" font-family="monospace">this,  "",  "vif",  vif</text>
+    <text x="50" y="374" fill="#1f2328" font-size="11" font-family="monospace">);</text>
+    <text x="50" y="392" fill="#656d76" font-size="10">Effective lookup: "uvm_test_top.env.in_agent_0.driver"</text>
+    <!-- Match indicator -->
+    <rect x="310" y="374" width="290" height="22" rx="4" fill="rgba(63,185,80,0.15)" stroke="#1a7f37" stroke-width="1"/>
+    <text x="455" y="390" fill="#1a7f37" font-size="11" text-anchor="middle">Matches: "uvm_test_top.env.in_agent_0*"</text>
+    <!-- Flow summary label -->
+    <text x="320" y="440" fill="#0969da" font-size="12" font-weight="bold" text-anchor="middle">Virtual interface flows: tb_top &rarr; config_db &rarr; env &rarr; agent &rarr; driver</text>
+  </svg>
+  <div class="diagram-caption">Step-by-step trace of a virtual interface flowing from tb_top through config_db to the driver.</div>
+</div>
+
+<!-- 5.5 PREDICT -->
+<h2>5.5 PREDICT: Two Components Call config_db::get with Same Field</h2>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: Who Wins in config_db?</div>
+  <div class="predict-content">
+    <p>Component A at path <code>uvm_test_top.env.agent</code> and Component B at path
+    <code>uvm_test_top.env.agent.driver</code> both call <code>config_db#(int)::get(this, "", "delay", val)</code>.</p>
+
+    <p>Two <code>set</code> calls were made:</p>
+<pre><code>uvm_config_db#(int)::set(null, "uvm_test_top.env*", "delay", 10);
+uvm_config_db#(int)::set(null, "uvm_test_top.env.agent.driver", "delay", 20);</code></pre>
+
+    <p>What value does each component get?</p>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <p><strong>Component A (agent) gets: <code>10</code></strong></p>
+        <p>The agent's full path is <code>uvm_test_top.env.agent</code>. Only the first <code>set</code> matches
+        (via the <code>*</code> wildcard). The second <code>set</code> targets the driver specifically.</p>
+
+        <p><strong>Component B (driver) gets: <code>20</code></strong></p>
+        <p>The driver's full path is <code>uvm_test_top.env.agent.driver</code>. Both <code>set</code> calls match,
+        but config_db follows the <strong>last-set-wins</strong> rule for equally-scoped matches, and the
+        more specific scope (exact path) takes priority over a wildcard match.</p>
+
+        <blockquote>
+          <strong>The priority rules for config_db::get:</strong>
+          <ol>
+            <li>More specific scope beats less specific scope</li>
+            <li>Among equally specific scopes, the most recent <code>set</code> wins</li>
+            <li><code>set</code> calls from higher in the hierarchy (closer to the root) have lower
+               priority than <code>set</code> calls from the component's immediate parent</li>
+          </ol>
+        </blockquote>
+
+        <p><strong>This is the most common source of config_db bugs.</strong> When in doubt, enable tracing:</p>
+
+<pre><code>// In your test's build_phase, before anything else:
+uvm_config_db_options::turn_on_tracing();</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 5.6 The Factory: Runtime Type Substitution -->
+<h2>5.6 The Factory: Runtime Type Substitution</h2>
+
+<p>The UVM factory is a creational design pattern that lets you substitute one class for
+another <strong>without modifying any existing code</strong>.</p>
+
+<h3>Why Does This Matter?</h3>
+
+<p>Scenario: You have a <code>pkt_driver</code> that drives normal packets. For a specific test,
+you need a driver that intentionally introduces bus errors. Without the factory:</p>
+
+<pre><code>// BAD: Modifying the environment for one test
+class pkt_router_env extends uvm_env;
+  function void build_phase(uvm_phase phase);
+    if (test_needs_error_driver)       // Ugly conditional
+      driver = pkt_error_driver::type_id::create("driver", this);
+    else
+      driver = pkt_driver::type_id::create("driver", this);
+  endfunction
+endclass</code></pre>
+
+<p>With the factory:</p>
+
+<pre><code>// GOOD: The environment code never changes
+class pkt_router_env extends uvm_env;
+  function void build_phase(uvm_phase phase);
+    // Always creates "pkt_driver" — BUT the factory might substitute
+    // a different class!
+    driver = pkt_driver::type_id::create("driver", this);
+  endfunction
+endclass
+
+// In the specific test:
+class error_injection_test extends pkt_router_base_test;
+  function void build_phase(uvm_phase phase);
+    // Tell the factory: wherever pkt_driver is requested, create
+    // pkt_error_driver instead
+    pkt_driver::type_id::set_type_override_by_type(
+      pkt_error_driver::get_type());
+
+    super.build_phase(phase);  // env.build_phase still calls
+                                // pkt_driver::type_id::create()
+                                // but gets a pkt_error_driver!
+  endfunction
+endclass</code></pre>
+
+<h3>How the Factory Works</h3>
+
+<div class="diagram-container">
+  <img src="images/factory-override.svg" alt="Factory Override Mechanism">
+  <div class="diagram-caption">Without factory override, create() returns the requested type directly. With a factory override, the factory transparently substitutes the override type.</div>
+</div>
+
+<h3>Type Override vs. Instance Override</h3>
+
+<p><strong>Type override:</strong> Every instance of the original type gets replaced:</p>
+
+<pre><code>// ALL pkt_driver instances become pkt_error_driver
+pkt_driver::type_id::set_type_override_by_type(
+  pkt_error_driver::get_type());</code></pre>
+
+<p><strong>Instance override:</strong> Only a specific instance (by path) gets replaced:</p>
+
+<pre><code>// ONLY the driver in in_agent_0 becomes pkt_error_driver
+pkt_driver::type_id::set_inst_override_by_type(
+  pkt_error_driver::get_type(),
+  "uvm_test_top.env.in_agent_0.driver");</code></pre>
+
+<p><strong>When to use which:</strong></p>
+
+<table>
+  <thead>
+    <tr><th>Override Type</th><th>Use When</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>Type</strong></td><td>You want ALL instances of a class to change (e.g., all drivers inject errors)</td></tr>
+    <tr><td><strong>Instance</strong></td><td>You want only ONE specific instance to change (e.g., only port 0's driver injects errors, others behave normally)</td></tr>
+  </tbody>
+</table>
+
+<!-- 5.7 Exercise 1 -->
+<h2>5.7 Exercise 1: Add a New Configurable Parameter</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Add a New Configurable Parameter</div>
+  <div class="exercise-content">
+    <p>Add a <code>packet_gap</code> parameter to the environment that controls the minimum number of
+    idle clock cycles between packets across ALL input agents. The parameter should flow
+    from the test, through the environment config, to each agent's config, to each driver.</p>
+
+    <h3>Steps</h3>
+    <ol>
+      <li>Add <code>int packet_gap = 0</code> to <code>pkt_router_env_cfg</code></li>
+      <li>In the env's <code>build_phase</code>, propagate it to each agent config</li>
+      <li>The driver reads it from its agent config and uses it</li>
+      <li>Write a test that sets <code>packet_gap = 5</code></li>
+    </ol>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>// Step 1: In pkt_router_env_cfg
+int packet_gap = 0;  // Minimum idle cycles between packets
+
+// Step 2: In pkt_router_env::build_phase, after creating agent configs:
+foreach (cfg.in_agent_cfgs[i]) begin
+  cfg.in_agent_cfgs[i].min_idle_cycles = cfg.packet_gap;
+  cfg.in_agent_cfgs[i].inject_idle_cycles = (cfg.packet_gap &gt; 0);
+end
+
+// Step 3: Driver already reads idle config from agent_cfg (Lesson 4)
+
+// Step 4: In a test:
+class spaced_packet_test extends pkt_router_base_test;
+  `uvm_component_utils(spaced_packet_test)
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+    // Configure BEFORE calling super (which creates env)
+    env_cfg.packet_gap = 5;
+    env_cfg.initialize();
+
+    super.build_phase(phase);  // Creates env, agents, etc.
+  endfunction
+endclass</code></pre>
+
+        <blockquote>
+          <strong>Key pattern:</strong> Configuration flows top-down. The test sets high-level parameters,
+          the environment translates them into agent-level settings, and the agent passes them
+          to individual components.
+        </blockquote>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 5.8 Exercise 2 -->
+<h2>5.8 Exercise 2: Use Factory Override to Substitute a Custom Driver</h2>
+
+<div class="exercise-section">
+  <div class="exercise-header">&#9997;&#65039; Exercise: Use Factory Override to Substitute a Custom Driver</div>
+  <div class="exercise-content">
+    <p>Create a <code>pkt_slow_driver</code> that extends <code>pkt_driver</code> and adds a configurable delay
+    (in clock cycles) before each packet. Then write a test that uses a factory override
+    to substitute it for the normal driver.</p>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Show Solution</button>
+      <div class="reveal-content">
+<pre><code>//--------------------------------------------------------------------------
+// pkt_slow_driver: extends pkt_driver with a pre-packet delay
+//--------------------------------------------------------------------------
+class pkt_slow_driver extends pkt_driver;
+
+  `uvm_component_utils(pkt_slow_driver)
+
+  int pre_packet_delay = 10;  // Delay in clock cycles
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+
+    // Optionally get delay from config_db
+    void'(uvm_config_db#(int)::get(this, "", "pre_packet_delay",
+                                    pre_packet_delay));
+  endfunction
+
+  // Override the drive_packet task to add delay
+  task drive_packet(pkt_seq_item pkt);
+    `uvm_info("SLOW_DRV",
+      $sformatf("Waiting %0d cycles before driving packet", pre_packet_delay),
+      UVM_MEDIUM)
+    repeat (pre_packet_delay) @(vif.driver_cb);
+
+    // Call parent's drive_packet for actual driving
+    super.drive_packet(pkt);
+  endtask
+
+endclass
+
+//--------------------------------------------------------------------------
+// Test that uses factory override
+//--------------------------------------------------------------------------
+class slow_traffic_test extends pkt_router_base_test;
+  `uvm_component_utils(slow_traffic_test)
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+    // Factory override: all pkt_driver instances become pkt_slow_driver
+    pkt_driver::type_id::set_type_override_by_type(
+      pkt_slow_driver::get_type());
+
+    // Set the delay value for all slow drivers
+    uvm_config_db#(int)::set(this, "*.driver", "pre_packet_delay", 20);
+
+    super.build_phase(phase);
+  endfunction
+endclass</code></pre>
+
+        <p><strong>Notice:</strong> The environment code (<code>pkt_router_env</code>) is completely unchanged. It still
+        calls <code>pkt_driver::type_id::create(...)</code>, but the factory silently returns a
+        <code>pkt_slow_driver</code> instead. This is the power of the factory pattern.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 5.9 Debugging Scenario: config_db::get Fails -->
+<h2>5.9 Debugging Scenario: "config_db::get Fails but set Was Called"</h2>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: config_db::get Fails but set Was Called</div>
+  <div class="predict-content">
+    <p><strong>Situation:</strong> You call <code>config_db#(virtual pkt_if)::set(...)</code> in your test's
+    <code>build_phase</code>, and <code>config_db::get(...)</code> in your driver's <code>build_phase</code>, but <code>get</code>
+    returns 0 (failure). You've double-checked the field name &mdash; it matches.</p>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <h4>The Usual Suspect: Scope Mismatch</h4>
+
+        <p>Let's compare the <code>set</code> and <code>get</code> calls:</p>
+
+<pre><code>// In the test (path: uvm_test_top):
+uvm_config_db#(virtual pkt_if)::set(
+  this,                    // context = uvm_test_top
+  "env.agent.driver",     // inst_name
+  "vif",                  // field_name
+  pkt_intf
+);
+// Effective scope: "uvm_test_top.env.agent.driver"
+
+// In the driver (path: uvm_test_top.env.in_agent_0.driver):
+uvm_config_db#(virtual pkt_if)::get(
+  this,                   // context = uvm_test_top.env.in_agent_0.driver
+  "",                     // inst_name
+  "vif",                  // field_name
+  vif
+);
+// Effective lookup: "uvm_test_top.env.in_agent_0.driver"</code></pre>
+
+        <p><strong>The problem:</strong> The <code>set</code> scope is <code>"uvm_test_top.env.agent.driver"</code> but the actual
+        component path is <code>"uvm_test_top.env.in_agent_0.driver"</code>. The instance name changed!</p>
+
+        <h4>Common Scope Mistakes</h4>
+
+        <div class="diagram-container">
+          <svg viewBox="0 0 680 360" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="11">
+            <!-- Mistake 1 -->
+            <rect x="10" y="5" width="660" height="70" rx="6" fill="rgba(255,100,100,0.06)" stroke="#cf222e" stroke-width="1.5"/>
+            <text x="25" y="24" fill="#cf222e" font-size="12" font-weight="bold">MISTAKE 1: Typo in instance name</text>
+            <text x="35" y="44" fill="#cf222e" font-size="10" font-family="monospace">set: "uvm_test_top.env.in_agnet_0.driver"</text>
+            <text x="400" y="44" fill="#656d76" font-size="10">typo: "agnet"</text>
+            <text x="35" y="62" fill="#1a7f37" font-size="10" font-family="monospace">get: "uvm_test_top.env.in_agent_0.driver"</text>
+            <text x="400" y="62" fill="#656d76" font-size="10">correct</text>
+            <!-- Mistake 2 -->
+            <rect x="10" y="85" width="660" height="70" rx="6" fill="rgba(255,100,100,0.06)" stroke="#cf222e" stroke-width="1.5"/>
+            <text x="25" y="104" fill="#cf222e" font-size="12" font-weight="bold">MISTAKE 2: Missing hierarchy level</text>
+            <text x="35" y="124" fill="#cf222e" font-size="10" font-family="monospace">set: "uvm_test_top.agent.driver"</text>
+            <text x="400" y="124" fill="#656d76" font-size="10">forgot "env" level</text>
+            <text x="35" y="142" fill="#1a7f37" font-size="10" font-family="monospace">get: "uvm_test_top.env.in_agent_0.driver"</text>
+            <!-- Mistake 3 -->
+            <rect x="10" y="165" width="660" height="78" rx="6" fill="rgba(255,100,100,0.06)" stroke="#cf222e" stroke-width="1.5"/>
+            <text x="25" y="184" fill="#cf222e" font-size="12" font-weight="bold">MISTAKE 3: Using this vs null inconsistently</text>
+            <text x="35" y="204" fill="#cf222e" font-size="10" font-family="monospace">set(this, "driver", "vif", intf);</text>
+            <text x="380" y="204" fill="#656d76" font-size="10">scope = "uvm_test_top.driver"</text>
+            <text x="35" y="222" fill="#1a7f37" font-size="10" font-family="monospace">get(this, "", "vif", vif);</text>
+            <text x="380" y="222" fill="#656d76" font-size="10">scope = "uvm_test_top.env.agent.driver"</text>
+            <text x="35" y="236" fill="#cf222e" font-size="10">Mismatch!</text>
+            <!-- Mistake 4 -->
+            <rect x="10" y="253" width="660" height="100" rx="6" fill="rgba(255,100,100,0.06)" stroke="#cf222e" stroke-width="1.5"/>
+            <text x="25" y="272" fill="#cf222e" font-size="12" font-weight="bold">MISTAKE 4: Wildcard doesn't match deep enough</text>
+            <text x="35" y="292" fill="#cf222e" font-size="10" font-family="monospace">set: "uvm_test_top.env.in_agent_*"</text>
+            <text x="380" y="292" fill="#656d76" font-size="10">matches "in_agent_0", "in_agent_1"</text>
+            <text x="35" y="310" fill="#1a7f37" font-size="10" font-family="monospace">get: "uvm_test_top.env.in_agent_0.driver"</text>
+            <text x="380" y="310" fill="#cf222e" font-size="10">FAILS: wildcard doesn't cover ".driver"</text>
+            <text x="35" y="332" fill="#1a7f37" font-size="10" font-weight="bold">fix: use "uvm_test_top.env.in_agent_0*" (note the 0*)</text>
+            <text x="35" y="346" fill="#1a7f37" font-size="10">or better: set from the agent itself</text>
+          </svg>
+          <div class="diagram-caption">Common config_db scope mistakes and their fixes.</div>
+        </div>
+
+        <h4>The Fix: Enable Tracing</h4>
+
+<pre><code>// Add this early in simulation (e.g., in tb_top):
+initial begin
+  uvm_config_db_options::turn_on_tracing();
+  run_test();
+end</code></pre>
+
+        <p>This produces output like:</p>
+
+<pre><code>UVM_INFO @ 0: reporter [CFGDB/SET] Configuration 'uvm_test_top.env.agent.driver.vif'
+  (type virtual pkt_if) set by uvm_test_top = ...
+
+UVM_INFO @ 0: reporter [CFGDB/GET] Configuration 'uvm_test_top.env.in_agent_0.driver.vif'
+  (type virtual pkt_if) not found</code></pre>
+
+        <p>Now the mismatch is obvious: <code>agent.driver</code> vs <code>in_agent_0.driver</code>.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 5.10 Debugging Scenario: Factory Override Doesn't Take Effect -->
+<h2>5.10 Debugging Scenario: "Factory Override Doesn't Take Effect"</h2>
+
+<div class="predict-section">
+  <div class="predict-header">&#128302; PREDICT: Factory Override Doesn't Take Effect</div>
+  <div class="predict-content">
+    <p><strong>Situation:</strong> You call <code>set_type_override_by_type</code> in your test, but the original
+    class is still being used. No error messages appear.</p>
+
+    <div class="reveal-section">
+      <button class="reveal-btn"><span class="arrow">&#9654;</span> Reveal Answer</button>
+      <div class="reveal-content">
+        <h4>Checklist</h4>
+
+        <p><strong>1. Is the override class registered with the factory?</strong></p>
+
+<pre><code>class pkt_slow_driver extends pkt_driver;
+  `uvm_component_utils(pkt_slow_driver)   // &larr; MUST have this!
+  // ...
+endclass</code></pre>
+
+        <p>Without <code>uvm_component_utils</code>, the factory doesn't know the override class exists.</p>
+
+        <p><strong>2. Is the override set BEFORE <code>super.build_phase()</code>?</strong></p>
+
+<pre><code>function void build_phase(uvm_phase phase);
+  // WRONG order:
+  super.build_phase(phase);   // env already created the driver!
+  pkt_driver::type_id::set_type_override_by_type(  // Too late!
+    pkt_slow_driver::get_type());
+
+  // RIGHT order:
+  pkt_driver::type_id::set_type_override_by_type(  // Set override first
+    pkt_slow_driver::get_type());
+  super.build_phase(phase);   // Now env creates pkt_slow_driver
+endfunction</code></pre>
+
+        <p>Phases execute top-down. If you set the override after <code>super.build_phase()</code>, the
+        environment has already created all its components.</p>
+
+        <p><strong>3. Is the override class actually extending the original?</strong></p>
+
+<pre><code>// WRONG: pkt_slow_driver doesn't extend pkt_driver
+class pkt_slow_driver extends uvm_driver #(pkt_seq_item);  // &larr; Wrong base class!
+
+// RIGHT: pkt_slow_driver extends pkt_driver
+class pkt_slow_driver extends pkt_driver;  // &larr; Correct!</code></pre>
+
+        <p>If the override class doesn't extend the original, <code>$cast</code> will fail when the env
+        tries to assign it to a <code>pkt_driver</code> handle.</p>
+
+        <p><strong>4. Is someone using <code>new()</code> instead of <code>create()</code>?</strong></p>
+
+<pre><code>// This BYPASSES the factory — override has no effect
+driver = new("driver", this);
+
+// This USES the factory — override works
+driver = pkt_driver::type_id::create("driver", this);</code></pre>
+
+        <h4>Diagnosis Tool: Print the Factory State</h4>
+
+<pre><code>// In end_of_elaboration_phase:
+function void end_of_elaboration_phase(uvm_phase phase);
+  super.end_of_elaboration_phase(phase);
+  factory.print();  // Shows all registered types and active overrides
+endfunction</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 5.11 config_db Scope Rules Reference -->
+<h2>5.11 config_db Scope Rules: A Complete Reference</h2>
+
+<p>Here's a comprehensive reference for config_db scoping:</p>
+
+<div class="diagram-container">
+  <svg viewBox="0 0 700 460" xmlns="http://www.w3.org/2000/svg" font-family="Inter, system-ui, sans-serif" font-size="11">
+    <!-- Outer box -->
+    <rect x="10" y="10" width="680" height="440" rx="6" fill="#f8f9fa" stroke="#0969da" stroke-width="2"/>
+    <text x="350" y="36" fill="#0969da" font-size="15" font-weight="bold" text-anchor="middle">config_db Scope Rules</text>
+    <line x1="20" y1="46" x2="680" y2="46" stroke="#d0d7de" stroke-width="1"/>
+    <!-- set() section -->
+    <text x="30" y="68" fill="#1f2328" font-size="12" font-weight="bold" font-family="monospace">set(context, inst_name, field, value)</text>
+    <text x="30" y="90" fill="#656d76" font-size="11">Effective scope = context.get_full_name() + "." + inst_name</text>
+    <text x="30" y="106" fill="#656d76" font-size="11">(if context is null, scope = inst_name directly)</text>
+    <!-- Examples table -->
+    <text x="30" y="130" fill="#0969da" font-size="12" font-weight="bold">Examples from test (uvm_test_top):</text>
+    <!-- Table header -->
+    <rect x="30" y="140" width="310" height="24" rx="0" fill="#ddf4ff"/>
+    <rect x="340" y="140" width="330" height="24" rx="0" fill="#ddf4ff"/>
+    <text x="185" y="156" fill="#0969da" font-size="11" font-weight="bold" text-anchor="middle">set() call</text>
+    <text x="505" y="156" fill="#0969da" font-size="11" font-weight="bold" text-anchor="middle">Effective scope</text>
+    <!-- Table rows -->
+    <line x1="30" y1="164" x2="670" y2="164" stroke="#d0d7de" stroke-width="0.5"/>
+    <text x="40" y="180" fill="#1f2328" font-size="10" font-family="monospace">set(this, "env", ...)</text>
+    <text x="350" y="180" fill="#1f2328" font-size="10" font-family="monospace">uvm_test_top.env</text>
+    <line x1="30" y1="186" x2="670" y2="186" stroke="#d0d7de" stroke-width="0.5"/>
+    <text x="40" y="202" fill="#1f2328" font-size="10" font-family="monospace">set(this, "env.*", ...)</text>
+    <text x="350" y="202" fill="#1f2328" font-size="10" font-family="monospace">uvm_test_top.env.*</text>
+    <line x1="30" y1="208" x2="670" y2="208" stroke="#d0d7de" stroke-width="0.5"/>
+    <text x="40" y="224" fill="#1f2328" font-size="10" font-family="monospace">set(this, "env.ag*", ...)</text>
+    <text x="350" y="224" fill="#1f2328" font-size="10" font-family="monospace">uvm_test_top.env.ag*</text>
+    <line x1="30" y1="230" x2="670" y2="230" stroke="#d0d7de" stroke-width="0.5"/>
+    <text x="40" y="246" fill="#1f2328" font-size="10" font-family="monospace">set(null, "uvm*", ...)</text>
+    <text x="350" y="246" fill="#1f2328" font-size="10" font-family="monospace">uvm*</text>
+    <line x1="30" y1="252" x2="670" y2="252" stroke="#d0d7de" stroke-width="0.5"/>
+    <text x="40" y="268" fill="#1f2328" font-size="10" font-family="monospace">set(this, "", ...)</text>
+    <text x="350" y="268" fill="#1f2328" font-size="10" font-family="monospace">uvm_test_top</text>
+    <text x="520" y="268" fill="#656d76" font-size="10">(the test itself)</text>
+    <line x1="30" y1="274" x2="670" y2="274" stroke="#d0d7de" stroke-width="0.5"/>
+    <text x="40" y="290" fill="#1f2328" font-size="10" font-family="monospace">set(this, "*", ...)</text>
+    <text x="350" y="290" fill="#1f2328" font-size="10" font-family="monospace">uvm_test_top.*</text>
+    <text x="520" y="290" fill="#656d76" font-size="10">(all children)</text>
+    <!-- Separator -->
+    <line x1="20" y1="304" x2="680" y2="304" stroke="#d0d7de" stroke-width="1"/>
+    <!-- get() section -->
+    <text x="30" y="326" fill="#1f2328" font-size="12" font-weight="bold" font-family="monospace">get(context, inst_name, field, value)</text>
+    <text x="30" y="348" fill="#656d76" font-size="11">Lookup scope = context.get_full_name() + "." + inst_name</text>
+    <text x="30" y="364" fill="#656d76" font-size="11">(if inst_name is "", lookup scope = context.get_full_name())</text>
+    <text x="30" y="384" fill="#1f2328" font-size="11">The get succeeds if ANY set's scope matches the lookup scope.</text>
+    <!-- Priority rules -->
+    <line x1="20" y1="396" x2="680" y2="396" stroke="#d0d7de" stroke-width="1"/>
+    <text x="30" y="416" fill="#0969da" font-size="12" font-weight="bold">Priority (when multiple sets match):</text>
+    <text x="40" y="434" fill="#1f2328" font-size="11">1. Most specific (longest non-wildcard prefix) wins</text>
+    <text x="400" y="434" fill="#1f2328" font-size="11">2. Among equal specificity, last set() wins</text>
+    <text x="40" y="448" fill="#1f2328" font-size="11">3. Sets from higher in hierarchy (parent) lose to child-level sets</text>
+  </svg>
+  <div class="diagram-caption">Complete config_db scope rules reference.</div>
+</div>
+
+<!-- 5.12 Common Misunderstanding: config_db Scope Strings -->
+<h2>5.12 Common Misunderstanding: config_db Scope Strings</h2>
+
+<blockquote>"I'll just use wildcards everywhere to be safe."</blockquote>
+
+<pre><code>// Overly broad — matches EVERYTHING under uvm_test_top
+uvm_config_db#(int)::set(null, "uvm_test_top*", "timeout", 1000);</code></pre>
+
+<p>This works, but it's dangerous:</p>
+
+<ul>
+  <li>It matches components you didn't intend (what if a different agent also has a
+    <code>timeout</code> field?)</li>
+  <li>It makes debugging harder (which <code>set</code> call is providing the value?)</li>
+  <li>It can mask bugs (a typo in the intended component name won't cause a failure
+    because the wildcard still matches)</li>
+</ul>
+
+<p><strong>Best practice:</strong> Be as specific as possible with scope strings:</p>
+
+<pre><code>// Good: targets exactly what you mean
+uvm_config_db#(int)::set(this, "env.in_agent_0.driver", "timeout", 1000);
+
+// Acceptable: targets all drivers in input agents
+uvm_config_db#(int)::set(this, "env.in_agent_*.driver", "timeout", 1000);
+
+// Dangerous: targets everything
+uvm_config_db#(int)::set(this, "*", "timeout", 1000);</code></pre>
+
+<!-- 5.13 Common Misunderstanding: Factory Registration -->
+<h2>5.13 Common Misunderstanding: Factory Registration</h2>
+
+<blockquote>"I registered my class with <code>uvm_component_utils</code> &mdash; why doesn't <code>create()</code> work?"</blockquote>
+
+<p><strong>Make sure you're using the right registration macro:</strong></p>
+
+<table>
+  <thead>
+    <tr><th>Class Type</th><th>Correct Macro</th><th>Wrong Macro</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Components (driver, monitor, agent, env, test)</td><td><code>uvm_component_utils</code></td><td><code>uvm_object_utils</code></td></tr>
+    <tr><td>Data objects (transactions, sequence items, configs)</td><td><code>uvm_object_utils</code></td><td><code>uvm_component_utils</code></td></tr>
+    <tr><td>Sequences</td><td><code>uvm_object_utils</code></td><td><code>uvm_component_utils</code></td></tr>
+  </tbody>
+</table>
+
+<p>The distinction matters because:</p>
+<ul>
+  <li><code>uvm_component_utils</code> generates a constructor that takes <code>(string name, uvm_component parent)</code></li>
+  <li><code>uvm_object_utils</code> generates a constructor that takes <code>(string name)</code></li>
+</ul>
+
+<p>Using the wrong one causes compilation errors or unexpected behavior.</p>
+
+<!-- 5.14 Checkpoint Quiz -->
+<h2>5.14 Checkpoint Quiz</h2>
+
+<div class="quiz-section">
+  <div class="quiz-header">Checkpoint Quiz</div>
+
+  <div class="quiz-question">
+    <p><strong>Q1.</strong> What is the primary purpose of the UVM environment (<code>uvm_env</code>)?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> To run test sequences</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> To integrate agents, scoreboards, and coverage into a complete testbench</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> To drive signals onto the DUT</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> To manage simulation phases</div>
+    </div>
+    <div class="quiz-explanation"><strong>b)</strong> The environment integrates all the pieces: agents, scoreboards, coverage
+    collectors. It creates them in <code>build_phase</code> and wires their TLM connections in
+    <code>connect_phase</code>.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q2.</strong> In <code>config_db#(T)::set(this, "agent.driver", "vif", intf)</code>, if <code>this</code> is the
+    environment at path <code>uvm_test_top.env</code>, what is the effective scope?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> <code>agent.driver</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> <code>uvm_test_top.env</code></div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">c</span> <code>uvm_test_top.env.agent.driver</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> <code>uvm_test_top.agent.driver</code></div>
+    </div>
+    <div class="quiz-explanation"><strong>c)</strong> The effective scope is <code>this.get_full_name() + "." + inst_name</code> =
+    <code>"uvm_test_top.env" + "." + "agent.driver"</code> = <code>"uvm_test_top.env.agent.driver"</code>.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q3.</strong> What is the difference between a type override and an instance override?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> Type override is permanent, instance override is temporary</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> Type override affects all instances, instance override affects only a specific path</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> Type override is faster, instance override is slower</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> There is no difference</div>
+    </div>
+    <div class="quiz-explanation"><strong>b)</strong> Type override replaces ALL instances of a class throughout the hierarchy.
+    Instance override targets a specific component by its hierarchical path. Both are
+    permanent for the duration of the simulation.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q4.</strong> When must a factory override be set relative to <code>super.build_phase()</code>?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> After <code>super.build_phase()</code></div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">b</span> Before <code>super.build_phase()</code></div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> It doesn't matter</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">d</span> In <code>connect_phase</code> only</div>
+    </div>
+    <div class="quiz-explanation"><strong>b)</strong> Before <code>super.build_phase()</code>. The parent's build phase creates child
+    components via the factory, so the override must be registered before those <code>create()</code>
+    calls execute.</div>
+  </div>
+
+  <div class="quiz-question">
+    <p><strong>Q5.</strong> Why does <code>config_db::get</code> fail even when <code>set</code> was called with the right field name?</p>
+    <div class="quiz-options">
+      <div class="quiz-option" data-correct="false"><span class="option-letter">a</span> The field name is case-sensitive</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">b</span> The scope (path) in <code>set</code> doesn't match the component's actual path</div>
+      <div class="quiz-option" data-correct="false"><span class="option-letter">c</span> The type parameter <code>T</code> doesn't match</div>
+      <div class="quiz-option" data-correct="true"><span class="option-letter">d</span> All of the above</div>
+    </div>
+    <div class="quiz-explanation"><strong>d)</strong> All three can cause <code>get</code> to fail: scope mismatch (most common), case
+    sensitivity in field names, and type mismatch (e.g., <code>int</code> vs <code>int unsigned</code>). Always
+    enable tracing to diagnose.</div>
+  </div>
+</div>
+
+<!-- 5.15 Extension: The Complete Test Class -->
+<h2>5.15 Extension: The Complete Test Class</h2>
+
+<p>Let's tie everything together with the test class that sits at the top of the
+hierarchy:</p>
+
+<pre><code>class pkt_router_base_test extends uvm_test;
+
+  `uvm_component_utils(pkt_router_base_test)
+
+  pkt_router_env      env;
+  pkt_router_env_cfg  env_cfg;
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // build_phase: Configure and create the environment
+  //--------------------------------------------------------------------------
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+
+    // Create environment configuration
+    env_cfg = pkt_router_env_cfg::type_id::create("env_cfg");
+
+    // Set structural parameters (can be overridden by derived tests)
+    configure_env(env_cfg);
+
+    // Get virtual interfaces from tb_top (set by the module-level code)
+    get_virtual_interfaces(env_cfg);
+
+    // Initialize sub-configurations
+    env_cfg.initialize();
+
+    // Push config into config_db for the environment
+    uvm_config_db#(pkt_router_env_cfg)::set(this, "env", "cfg", env_cfg);
+
+    // Create the environment
+    env = pkt_router_env::type_id::create("env", this);
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // configure_env: Override in derived tests to change configuration
+  //--------------------------------------------------------------------------
+  virtual function void configure_env(pkt_router_env_cfg cfg);
+    cfg.num_input_ports  = 4;
+    cfg.num_output_ports = 4;
+    cfg.has_scoreboard   = 1;
+    cfg.has_coverage     = 1;
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // get_virtual_interfaces: Retrieve from tb_top via config_db
+  //--------------------------------------------------------------------------
+  virtual function void get_virtual_interfaces(pkt_router_env_cfg cfg);
+    cfg.in_vifs  = new[cfg.num_input_ports];
+    cfg.out_vifs = new[cfg.num_output_ports];
+
+    foreach (cfg.in_vifs[i]) begin
+      if (!uvm_config_db#(virtual pkt_if)::get(this, "",
+          $sformatf("in_vif_%0d", i), cfg.in_vifs[i]))
+        `uvm_fatal("TEST", $sformatf("No input vif for port %0d", i))
+    end
+
+    foreach (cfg.out_vifs[i]) begin
+      if (!uvm_config_db#(virtual pkt_if)::get(this, "",
+          $sformatf("out_vif_%0d", i), cfg.out_vifs[i]))
+        `uvm_fatal("TEST", $sformatf("No output vif for port %0d", i))
+    end
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // run_phase: Override in derived tests to run sequences
+  //--------------------------------------------------------------------------
+  task run_phase(uvm_phase phase);
+    phase.raise_objection(this);
+
+    `uvm_info("TEST", "Base test: no sequences to run", UVM_LOW)
+    #100;  // Placeholder — derived tests override this
+
+    phase.drop_objection(this);
+  endtask
+
+  //--------------------------------------------------------------------------
+  // report_phase: Print final results
+  //--------------------------------------------------------------------------
+  function void report_phase(uvm_phase phase);
+    uvm_report_server server = uvm_report_server::get_server();
+    int error_count = server.get_severity_count(UVM_ERROR);
+    int fatal_count = server.get_severity_count(UVM_FATAL);
+
+    if (error_count == 0 &amp;&amp; fatal_count == 0) begin
+      `uvm_info("TEST", "***** TEST PASSED *****", UVM_NONE)
+    end else begin
+      `uvm_info("TEST",
+        $sformatf("***** TEST FAILED ***** (errors=%0d, fatals=%0d)",
+                  error_count, fatal_count), UVM_NONE)
+    end
+  endfunction
+
+  //--------------------------------------------------------------------------
+  // end_of_elaboration_phase: Print topology for debugging
+  //--------------------------------------------------------------------------
+  function void end_of_elaboration_phase(uvm_phase phase);
+    super.end_of_elaboration_phase(phase);
+    `uvm_info("TEST", "Printing testbench topology:", UVM_LOW)
+    uvm_top.print_topology();
+  endfunction
+
+endclass</code></pre>
+
+<h3>Creating a Derived Test</h3>
+
+<pre><code>class small_packet_stress_test extends pkt_router_base_test;
+  `uvm_component_utils(small_packet_stress_test)
+
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+
+  // Override: test with only 2 ports
+  virtual function void configure_env(pkt_router_env_cfg cfg);
+    cfg.num_input_ports  = 2;
+    cfg.num_output_ports = 2;
+    cfg.has_scoreboard   = 1;
+    cfg.has_coverage     = 0;  // Skip coverage for this stress test
+  endfunction
+
+  task run_phase(uvm_phase phase);
+    phase.raise_objection(this);
+
+    // Start a stress sequence on each input port
+    fork
+      begin
+        small_pkt_sequence seq = small_pkt_sequence::type_id::create("seq_0");
+        seq.num_packets = 10000;
+        seq.start(env.in_agents[0].sequencer);
+      end
+      begin
+        small_pkt_sequence seq = small_pkt_sequence::type_id::create("seq_1");
+        seq.num_packets = 10000;
+        seq.start(env.in_agents[1].sequencer);
+      end
+    join
+
+    phase.drop_objection(this);
+  endtask
+endclass</code></pre>
+
+<!-- 5.16 Common Pitfalls Summary -->
+<h2>5.16 Common Pitfalls Summary</h2>
+
+<table>
+  <thead>
+    <tr><th>Pitfall</th><th>Symptom</th><th>Fix</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>config_db scope mismatch</td><td><code>get</code> returns 0, null handles</td><td>Enable tracing, check paths carefully</td></tr>
+    <tr><td>Factory override after <code>super.build_phase</code></td><td>Override has no effect</td><td>Set overrides BEFORE <code>super.build_phase</code></td></tr>
+    <tr><td>Missing factory registration</td><td><code>type_id</code> doesn't compile</td><td>Add <code>uvm_component_utils</code> or <code>uvm_object_utils</code></td></tr>
+    <tr><td>Wrong registration macro</td><td>Compilation error or odd behavior</td><td>Components: <code>uvm_component_utils</code>, objects: <code>uvm_object_utils</code></td></tr>
+    <tr><td>Overly broad wildcards in config_db</td><td>Wrong components receive config</td><td>Be as specific as possible with scope strings</td></tr>
+    <tr><td>Using <code>new()</code> instead of <code>create()</code></td><td>Factory overrides don't work</td><td>Always use <code>type_id::create()</code></td></tr>
+    <tr><td>Not calling <code>super.build_phase</code></td><td>Config DB auto-configuration skipped</td><td>Always call <code>super.build_phase(phase)</code> first</td></tr>
+  </tbody>
+</table>
+
+<!-- 5.17 Where to Go From Here -->
+<h2>5.17 Where to Go From Here</h2>
+
+<p>Congratulations! You now understand the five foundational layers of a UVM testbench:</p>
+
+<ol>
+  <li><strong>Transactions</strong> &mdash; the data objects that flow through the testbench</li>
+  <li><strong>Drivers and Monitors</strong> &mdash; the bridge between transactions and signals</li>
+  <li><strong>Agents</strong> &mdash; reusable protocol containers</li>
+  <li><strong>Environment</strong> &mdash; the integration layer</li>
+  <li><strong>Configuration and Factory</strong> &mdash; the infrastructure that ties it all together</li>
+</ol>
+
+<p>Future lessons will cover:</p>
+<ul>
+  <li><strong>Sequences</strong> &mdash; writing complex stimulus scenarios</li>
+  <li><strong>Scoreboards</strong> &mdash; automated result checking</li>
+  <li><strong>Coverage</strong> &mdash; tracking verification progress</li>
+  <li><strong>Advanced topics</strong> &mdash; virtual sequences, register abstraction, callbacks</li>
+</ul>
+
+<p>Each of these builds on the architecture you now understand. The hard part is behind
+you &mdash; you know <em>where</em> everything goes and <em>why</em>.</p>
+
+<!-- Bottom nav -->
+<div class="lesson-nav">
+  <a class="lesson-nav-btn" href="#lesson-4" onclick="UVMTutorial.navigateToLesson(4);return false">&larr; Previous</a>
+  <a class="lesson-nav-btn disabled" href="#" onclick="return false">Next &rarr;</a>
+</div>
